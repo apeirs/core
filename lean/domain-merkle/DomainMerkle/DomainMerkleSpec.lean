@@ -24,8 +24,13 @@ Hash contract (matching the Rust signature `Fn(u8, &[u8]) -> [u8; 32]`):
 explicit hypothesis; with fixed-length digests the node encoding
 `left ++ right` is injective, which is exactly what the extraction needs.
 Collision resistance itself is *not* assumed anywhere: soundness is stated
-as a computable extraction of either membership or an explicit collision
-of `H`. Proof siblings are likewise fixed-length: Rust takes them as
+as extraction of either membership or an explicit collision of `H` that is
+*local*: one colliding input is a hash input the verifier itself queried
+(`verifyInputs`) and the other is a hash input of the honest tree
+(`treeInputs`). Locality is what makes the statements depend on `verify`
+and `root`: every 32-byte-output `H` has *some* collision (pigeonhole), so
+a bare `Nonempty (CollisionWitness H)` conclusion would hold for any
+verifier. Proof siblings are likewise fixed-length: Rust takes them as
 `&[[u8; 32]]`, so a non-32-byte sibling is unrepresentable there; `verify`
 below carries the matching explicit check `∀ s ∈ π, s.length = 32` and
 rejects any proof containing a sibling of another length.
@@ -148,6 +153,54 @@ structure CollisionWitness (H : UInt8 → List UInt8 → Digest) where
   eq : H tag1 data1 = H tag2 data2
   ne : (tag1, data1) ≠ (tag2, data2)
 
+/-! ## Hash inputs queried by the verifier and by the honest tree -/
+
+/-- The internal-node hash inputs `(0x01, left ++ right)` that `foldProof`
+queries, bottom-up, when folding `cur` through `π` from index `idx`. Mirrors
+`foldProof` and `combine` step for step. -/
+def foldNodeInputs (H : UInt8 → List UInt8 → Digest) :
+    Digest → Nat → List Digest → List (UInt8 × List UInt8)
+  | _, _, [] => []
+  | cur, idx, s :: rest =>
+      (nodeTag, if idx % 2 = 0 then cur ++ s else s ++ cur) ::
+        foldNodeInputs H (combine H cur s idx) (idx / 2) rest
+
+/-- Every hash input `verify H bytes i _ π _` queries: the leaf input
+`(0x00, bytes)`, then the node inputs of the fold. -/
+def verifyInputs (H : UInt8 → List UInt8 → Digest) (bytes : List UInt8) (i : Nat)
+    (π : List Digest) : List (UInt8 × List UInt8) :=
+  (leafTag, bytes) :: foldNodeInputs H (leafDigest H bytes) i π
+
+/-- The node inputs `(0x01, a ++ b)` of one level, one per adjacent pair
+(mirrors `nextLevel`). -/
+def levelNodeInputs : List Digest → List (UInt8 × List UInt8)
+  | a :: b :: rest => (nodeTag, a ++ b) :: levelNodeInputs rest
+  | _ => []
+
+/-- The node inputs of `d` levels folded up from the level list `L`
+(mirrors `rootFrom`). -/
+def nodeInputsFrom (H : UInt8 → List UInt8 → Digest) :
+    Nat → List Digest → List (UInt8 × List UInt8)
+  | 0, _ => []
+  | d + 1, L => levelNodeInputs L ++ nodeInputsFrom H d (nextLevel H L)
+
+/-- Every hash input of the honest tree over `leaves`: the leaf inputs
+`(0x00, leaf)`, one padding input `(0x02, [])` per padding slot (mirrors
+`paddedLeaves`), then every internal-node input up to the root. -/
+def treeInputs (H : UInt8 → List UInt8 → Digest) (leaves : List (List UInt8)) :
+    List (UInt8 × List UInt8) :=
+  (leaves.map (fun b => (leafTag, b)) ++
+    List.replicate (2 ^ depth leaves.length - leaves.length) (paddingTag, [])) ++
+  nodeInputsFrom H (depth leaves.length) (paddedLeaves H leaves)
+
+/-- A *local* collision of `H`: an explicit collision whose first input is
+in `A` and whose second input is in `B`. With `A` the verifier's queries and
+`B` the honest tree's inputs, both finite lists determined by the
+statement's data, pigeonhole cannot supply the witness. -/
+def LocalCollision (H : UInt8 → List UInt8 → Digest)
+    (A B : List (UInt8 × List UInt8)) : Prop :=
+  ∃ w : CollisionWitness H, (w.tag1, w.data1) ∈ A ∧ (w.tag2, w.data2) ∈ B
+
 /-! ## Normative statements
 
 The four propositions below are the normative claims of this
@@ -157,8 +210,9 @@ proofs live in `DomainMerkleProofs.lean` (`completeness_stmt`,
 `soundness_stmt`, `binding_stmt`, `padding_stmt`). Each statement
 takes the hash contract `(∀ t data, (H t data).length = 32)` as an
 explicit hypothesis; collision resistance is never assumed —
-soundness, binding and padding are stated as extraction of an
-explicit `CollisionWitness`. -/
+soundness, binding and padding are stated as extraction of a
+`LocalCollision`: an explicit collision between a hash input the
+verifier queried and a hash input of the honest tree. -/
 
 /-- **Completeness.** Every committed leaf verifies against the root
 with its honest proof. -/
@@ -170,36 +224,42 @@ def CompletenessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
 
 /-- **Soundness.** Acceptance against the committed root implies
 membership (the presented bytes are the committed leaf at that index)
-or an explicit collision of `H`. -/
+or an explicit collision of `H` between an input the verifier queried and
+an input of the honest tree. -/
 def SoundnessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
   ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (bytes : List UInt8) (i : Nat) (π : List Digest),
     verify H bytes i leaves.length π (root H leaves) = true →
     (bytes = nthOr [] i leaves ∧ i < leaves.length) ∨
-      Nonempty (CollisionWitness H)
+      LocalCollision H (verifyInputs H bytes i π) (treeInputs H leaves)
 
 /-- **Binding.** Two accepted openings of different leaves at the same
-index against the same root yield a collision of `H`. The two proofs
-are quantified independently — no assumption that the two folds take
-the same steps. -/
+index against the same root yield a collision of `H` between an input
+queried by either verification and an input of the honest tree. The two
+proofs are quantified independently — no assumption that the two folds
+take the same steps. -/
 def BindingStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
   ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (i : Nat) (b₁ : List UInt8) (π₁ : List Digest) (b₂ : List UInt8)
     (π₂ : List Digest),
     verify H b₁ i leaves.length π₁ (root H leaves) = true →
     verify H b₂ i leaves.length π₂ (root H leaves) = true →
-    b₁ ≠ b₂ → Nonempty (CollisionWitness H)
+    b₁ ≠ b₂ →
+    LocalCollision H (verifyInputs H b₁ i π₁ ++ verifyInputs H b₂ i π₂)
+      (treeInputs H leaves)
 
 /-- **Padding (same-depth form).** Acceptance at a padding index
 `i ≥ leaves.length` against the true root, under any claimed
 `leaf_count` of the same depth as the true count, yields a collision
-of `H` — in the extraction's base case, a collision of the claimed
-leaf digest with the padding sentinel `H 0x02 []`. -/
+of `H` between an input the verifier queried and an input of the honest
+tree — in the extraction's base case, a collision of the claimed leaf
+input `(0x00, bytes)` with the padding input `(0x02, [])`. -/
 def PaddingStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
   ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (bytes : List UInt8) (i n' : Nat) (π : List Digest),
     verify H bytes i n' π (root H leaves) = true →
     depth n' = depth leaves.length →
-    leaves.length ≤ i → Nonempty (CollisionWitness H)
+    leaves.length ≤ i →
+    LocalCollision H (verifyInputs H bytes i π) (treeInputs H leaves)
 
 end DomainMerkle

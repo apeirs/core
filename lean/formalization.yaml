@@ -116,3 +116,31 @@ packages:
         symbol: Mersenne31.field_identity_inverse
         statement_def: Mersenne31.FieldIdentityInverseStmt
         status: verified
+  - name: domain-merkle
+    path: lean/domain-merkle
+    mapped_rust_crate: crates/core-types
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/domain_merkle_vectors.json
+    sparse_checkout_paths:
+      - lean/domain-merkle
+    locked_spec_files:
+      - lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean
+    editable_proof_files:
+      - lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+    theorems:
+      - id: domain_merkle_completeness
+        symbol: DomainMerkle.completeness_stmt
+        statement_def: DomainMerkle.CompletenessStmt
+        status: verified
+      - id: domain_merkle_soundness
+        symbol: DomainMerkle.soundness_stmt
+        statement_def: DomainMerkle.SoundnessStmt
+        status: verified
+      - id: domain_merkle_binding
+        symbol: DomainMerkle.binding_stmt
+        statement_def: DomainMerkle.BindingStmt
+        status: verified
+      - id: domain_merkle_padding
+        symbol: DomainMerkle.padding_stmt
+        statement_def: DomainMerkle.PaddingStmt
+        status: verified

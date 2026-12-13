@@ -6,7 +6,10 @@ domain-separated Merkle verifier specified in `DomainMerkleSpec.lean`.
 
 Soundness is computational: `soundnessExtract` is a function which, given
 an accepting verification against `root H leaves`, returns either a proof
-that `bytes = leaves[i]` or an explicit `CollisionWitness H`.
+that `bytes = leaves[i]` or an explicit `CollisionWitness H` located by a
+`LocalWitness`: its first input is one the verifier queried
+(`verifyInputs`) and its second is an input of the honest tree
+(`treeInputs`), as the locked statements require.
 `extractCollisionOfNe` packages the same extraction in the
 `(H, leaves, bytes, i, n, π, accept, bytes ≠ leaves[i]) → CollisionWitness`
 shape, and `bindingExtract` derives binding (two accepted openings of
@@ -418,24 +421,83 @@ theorem combine_length32 (hlen : ∀ t data, (H t data).length = 32)
   unfold combine nodeDigest
   split <;> exact hlen _ _
 
+/-- An explicit collision of `H` together with where its two inputs come
+from: the first is in `A`, the second in `B`. -/
+structure LocalWitness (H : UInt8 → List UInt8 → Digest)
+    (A B : List (UInt8 × List UInt8)) where
+  w : CollisionWitness H
+  mem1 : (w.tag1, w.data1) ∈ A
+  mem2 : (w.tag2, w.data2) ∈ B
+
+/-- Enlarge the input lists a located witness is located in. -/
+def LocalWitness.mono {A A' B B' : List (UInt8 × List UInt8)}
+    (x : LocalWitness H A B) (hA : ∀ p ∈ A, p ∈ A') (hB : ∀ p ∈ B, p ∈ B') :
+    LocalWitness H A' B' :=
+  ⟨x.w, hA _ x.mem1, hB _ x.mem2⟩
+
+/-- A located witness proves the spec's `LocalCollision`. -/
+theorem LocalWitness.toLocal {A B : List (UInt8 × List UInt8)}
+    (x : LocalWitness H A B) : LocalCollision H A B :=
+  ⟨x.w, x.mem1, x.mem2⟩
+
 /-- Result of a soundness extraction: either the membership proposition
-holds, or an explicit collision of `H` was computed. (A dedicated sum type,
-since the membership side is a `Prop`.) -/
-inductive Extraction (H : UInt8 → List UInt8 → Digest) (p : Prop) : Type where
-  | member : p → Extraction H p
-  | collision : CollisionWitness H → Extraction H p
+holds, or an explicit collision of `H` was computed, with its first input
+in `A` and its second in `B`. (A dedicated sum type, since the membership
+side is a `Prop`.) -/
+inductive Extraction (H : UInt8 → List UInt8 → Digest) (p : Prop)
+    (A B : List (UInt8 × List UInt8)) : Type where
+  | member : p → Extraction H p A B
+  | collision : LocalWitness H A B → Extraction H p A B
+
+/-- The node input above positions `i` and `sibIdx i` of an even-length
+level list, ordered by bit 0 of `i`, is one of that level's node inputs. -/
+theorem mem_levelNodeInputs : ∀ (L : List Digest) (i : Nat),
+    L.length % 2 = 0 → i < L.length →
+    (nodeTag, if i % 2 = 0 then
+        nthOr (paddingDigest H) i L ++ nthOr (paddingDigest H) (sibIdx i) L
+      else nthOr (paddingDigest H) (sibIdx i) L ++ nthOr (paddingDigest H) i L) ∈
+      levelNodeInputs L
+  | a :: b :: rest, 0 => by
+      intro _ _
+      show (nodeTag, a ++ b) ∈ (nodeTag, a ++ b) :: levelNodeInputs rest
+      exact List.Mem.head _
+  | a :: b :: rest, 1 => by
+      intro _ _
+      show (nodeTag, a ++ b) ∈ (nodeTag, a ++ b) :: levelNodeInputs rest
+      exact List.Mem.head _
+  | a :: b :: rest, k + 2 => by
+      intro heven hk
+      have heven' : rest.length % 2 = 0 := by
+        simp only [List.length_cons] at heven
+        omega
+      have hk' : k < rest.length := by
+        simp only [List.length_cons] at hk
+        omega
+      have ih := mem_levelNodeInputs rest k heven' hk'
+      have e1 : nthOr (paddingDigest H) (k + 2) (a :: b :: rest) =
+          nthOr (paddingDigest H) k rest := rfl
+      have e2 : nthOr (paddingDigest H) (sibIdx (k + 2)) (a :: b :: rest) =
+          nthOr (paddingDigest H) (sibIdx k) rest := by
+        rw [sibIdx_add_two]; rfl
+      have hpar : (k + 2) % 2 = k % 2 := by omega
+      rw [e1, e2, hpar]
+      exact List.Mem.tail _ ih
+  | [], i => by intro _ h; simp at h
+  | [_], i => by intro heven _; simp at heven
 
 /-- Level-by-level extraction: if folding `cur` through `π` reaches the root
 of the level list `L` (length `2 ^ d`), then either `cur` is the digest at
 position `idx` of `L`, or the two folds disagree at some node, yielding an
-explicit collision of `H`. Constructive recursion on `d`; the only
-hypothesis on `H` is the 32-byte output contract. -/
+explicit collision of `H` between a node input the fold queried and a
+node input of the honest levels above `L`. Constructive recursion on `d`;
+the only hypothesis on `H` is the 32-byte output contract. -/
 def extractD (hlen : ∀ t data, (H t data).length = 32) :
     (d : Nat) → (L : List Digest) → (idx : Nat) → (cur : Digest) →
     (π : List Digest) → L.length = 2 ^ d → idx < 2 ^ d → π.length = d →
     foldProof H cur idx π = rootFrom H d L →
     (∀ x ∈ L, x.length = 32) → cur.length = 32 →
     Extraction H (cur = nthOr (paddingDigest H) idx L)
+      (foldNodeInputs H cur idx π) (nodeInputsFrom H d L)
   | 0, L, idx, cur, π, _hL, hidx, hπ, hfold, _hL32, _hcur => by
       have hidx0 : idx = 0 := by omega
       have hπ0 : π = [] := by
@@ -477,14 +539,22 @@ def extractD (hlen : ∀ t data, (H t data).length = 32) :
               exact hcur1eq
             by_cases hcurA : cur = nthOr (paddingDigest H) idx L
             · exact Extraction.member hcurA
-            · exact Extraction.collision ⟨nodeTag, cur ++ s, nodeTag,
+            · have hmem2 := mem_levelNodeInputs (H := H) L idx heven hidxL
+              rw [if_pos hpar] at hmem2
+              exact Extraction.collision ⟨⟨nodeTag, cur ++ s, nodeTag,
                 nthOr (paddingDigest H) idx L ++ nthOr (paddingDigest H) (sibIdx idx) L,
                 hnode, by
                   intro hpair
                   have happ : cur ++ s = nthOr (paddingDigest H) idx L ++
                       nthOr (paddingDigest H) (sibIdx idx) L :=
                     congrArg Prod.snd hpair
-                  exact hcurA (append_eq_of_length_eq happ (by rw [hcur, hA32])).1⟩
+                  exact hcurA (append_eq_of_length_eq happ (by rw [hcur, hA32])).1⟩,
+                by
+                  show (nodeTag, cur ++ s) ∈ (nodeTag, if idx % 2 = 0 then cur ++ s
+                    else s ++ cur) :: foldNodeInputs H (combine H cur s idx) (idx / 2) π'
+                  rw [if_pos hpar]
+                  exact List.Mem.head _,
+                List.mem_append.mpr (Or.inl hmem2)⟩
           · have hnode : H nodeTag (s ++ cur) =
                 H nodeTag (nthOr (paddingDigest H) (sibIdx idx) L ++
                   nthOr (paddingDigest H) idx L) := by
@@ -493,7 +563,9 @@ def extractD (hlen : ∀ t data, (H t data).length = 32) :
               exact hcur1eq
             by_cases hcurA : cur = nthOr (paddingDigest H) idx L
             · exact Extraction.member hcurA
-            · exact Extraction.collision ⟨nodeTag, s ++ cur, nodeTag,
+            · have hmem2 := mem_levelNodeInputs (H := H) L idx heven hidxL
+              rw [if_neg hpar] at hmem2
+              exact Extraction.collision ⟨⟨nodeTag, s ++ cur, nodeTag,
                 nthOr (paddingDigest H) (sibIdx idx) L ++ nthOr (paddingDigest H) idx L,
                 hnode, by
                   intro hpair
@@ -508,17 +580,27 @@ def extractD (hlen : ∀ t data, (H t data).length = 32) :
                   have hs32 : s.length = (nthOr (paddingDigest H) (sibIdx idx) L).length := by
                     rw [hcur, hA32, hB32] at hlenTot
                     omega
-                  exact hcurA (append_eq_of_length_eq happ hs32).2⟩
-        · exact Extraction.collision hwit
+                  exact hcurA (append_eq_of_length_eq happ hs32).2⟩,
+                by
+                  show (nodeTag, s ++ cur) ∈ (nodeTag, if idx % 2 = 0 then cur ++ s
+                    else s ++ cur) :: foldNodeInputs H (combine H cur s idx) (idx / 2) π'
+                  rw [if_neg hpar]
+                  exact List.Mem.head _,
+                List.mem_append.mpr (Or.inl hmem2)⟩
+        · exact Extraction.collision (hwit.mono
+            (fun _ hp => List.Mem.tail _ hp)
+            (fun _ hp => List.mem_append.mpr (Or.inr hp)))
 
 /-- **Soundness (extraction).** A computable function: given an accepting
 verification of `(bytes, i, leaves.length, π)` against `root H leaves`,
 return either a proof that `bytes = leaves[i]` (with `i < leaves.length`)
-or an explicit collision of `H`. -/
+or an explicit collision of `H` between an input the verifier queried and
+an input of the honest tree. -/
 def soundnessExtract (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest)
     (h : verify H bytes i leaves.length π (root H leaves) = true) :
-    Extraction H (bytes = nthOr [] i leaves ∧ i < leaves.length) := by
+    Extraction H (bytes = nthOr [] i leaves ∧ i < leaves.length)
+      (verifyInputs H bytes i π) (treeInputs H leaves) := by
   obtain ⟨hi, hπlen, _hπ32, hfold⟩ : i < leaves.length ∧
       π.length = depth leaves.length ∧ (∀ s ∈ π, s.length = 32) ∧
       foldProof H (leafDigest H bytes) i π = root H leaves := of_decide_eq_true h
@@ -531,10 +613,15 @@ def soundnessExtract (hlen : ∀ t data, (H t data).length = 32)
   · rw [nthOr_paddedLeaves_of_lt hi] at hcur
     by_cases hb : bytes = nthOr [] i leaves
     · exact Extraction.member ⟨hb, hi⟩
-    · exact Extraction.collision ⟨leafTag, bytes, leafTag, nthOr [] i leaves, hcur, by
+    · exact Extraction.collision ⟨⟨leafTag, bytes, leafTag, nthOr [] i leaves, hcur, by
         intro hpair
-        exact hb (congrArg Prod.snd hpair)⟩
-  · exact Extraction.collision hwit
+        exact hb (congrArg Prod.snd hpair)⟩,
+        List.Mem.head _,
+        List.mem_append.mpr (Or.inl (List.mem_append.mpr (Or.inl
+          (List.mem_map.mpr ⟨_, nthOr_mem hi, rfl⟩))))⟩
+  · exact Extraction.collision (hwit.mono
+      (fun _ hp => List.Mem.tail _ hp)
+      (fun _ hp => List.mem_append.mpr (Or.inr hp)))
 
 /-- **Soundness (extraction, review-shaped).** The extractor in the shape
 demanded by review: a computable function taking the hash (implicit `H`),
@@ -553,7 +640,7 @@ def extractCollisionOfNe (hlen : ∀ t data, (H t data).length = 32)
   subst hn
   exact match soundnessExtract hlen leaves bytes i π h with
     | Extraction.member hm => absurd hm.1 hne
-    | Extraction.collision w => w
+    | Extraction.collision w => w.w
 
 /-- The review-shaped collision extractor under its short name: same
 function as `extractCollisionOfNe` — takes the explicit committed leaf
@@ -579,13 +666,17 @@ def bindingExtract (hlen : ∀ t data, (H t data).length = 32)
     (b₁ : List UInt8) (π₁ : List Digest) (b₂ : List UInt8) (π₂ : List Digest)
     (h₁ : verify H b₁ i leaves.length π₁ (root H leaves) = true)
     (h₂ : verify H b₂ i leaves.length π₂ (root H leaves) = true)
-    (hne : b₁ ≠ b₂) : CollisionWitness H :=
+    (hne : b₁ ≠ b₂) :
+    LocalWitness H (verifyInputs H b₁ i π₁ ++ verifyInputs H b₂ i π₂)
+      (treeInputs H leaves) :=
   match soundnessExtract hlen leaves b₁ i π₁ h₁,
       soundnessExtract hlen leaves b₂ i π₂ h₂ with
   | Extraction.member hm₁, Extraction.member hm₂ =>
       absurd (hm₁.1.trans hm₂.1.symm) hne
-  | Extraction.collision w, _ => w
-  | _, Extraction.collision w => w
+  | Extraction.collision w, _ =>
+      w.mono (fun _ hp => List.mem_append.mpr (Or.inl hp)) (fun _ hp => hp)
+  | _, Extraction.collision w =>
+      w.mono (fun _ hp => List.mem_append.mpr (Or.inr hp)) (fun _ hp => hp)
 
 /-- Binding as a proposition: two accepted openings of different leaves at
 the same index against the same root imply a collision of `H`. -/
@@ -594,8 +685,10 @@ theorem binding (hlen : ∀ t data, (H t data).length = 32)
     (b₁ : List UInt8) (π₁ : List Digest) (b₂ : List UInt8) (π₂ : List Digest)
     (h₁ : verify H b₁ i leaves.length π₁ (root H leaves) = true)
     (h₂ : verify H b₂ i leaves.length π₂ (root H leaves) = true)
-    (hne : b₁ ≠ b₂) : Nonempty (CollisionWitness H) :=
-  ⟨bindingExtract hlen leaves i b₁ π₁ b₂ π₂ h₁ h₂ hne⟩
+    (hne : b₁ ≠ b₂) :
+    LocalCollision H (verifyInputs H b₁ i π₁ ++ verifyInputs H b₂ i π₂)
+      (treeInputs H leaves) :=
+  (bindingExtract hlen leaves i b₁ π₁ b₂ π₂ h₁ h₂ hne).toLocal
 
 /-- The binding statement (`BindingStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
@@ -610,10 +703,10 @@ theorem soundness (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest)
     (h : verify H bytes i leaves.length π (root H leaves) = true) :
     (bytes = nthOr [] i leaves ∧ i < leaves.length) ∨
-      Nonempty (CollisionWitness H) :=
+      LocalCollision H (verifyInputs H bytes i π) (treeInputs H leaves) :=
   match soundnessExtract hlen leaves bytes i π h with
   | Extraction.member x => Or.inl x
-  | Extraction.collision w => Or.inr ⟨w⟩
+  | Extraction.collision w => Or.inr w.toLocal
 
 /-- The soundness statement (`SoundnessStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
@@ -648,7 +741,8 @@ def paddingExtract (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i n' : Nat) (π : List Digest)
     (h : verify H bytes i n' π (root H leaves) = true)
     (hdepth : depth n' = depth leaves.length)
-    (hi : leaves.length ≤ i) : CollisionWitness H := by
+    (hi : leaves.length ≤ i) :
+    LocalWitness H (verifyInputs H bytes i π) (treeInputs H leaves) := by
   obtain ⟨hi2, hπlen, _hπ32, hfold⟩ : i < n' ∧ π.length = depth n' ∧
       (∀ s ∈ π, s.length = 32) ∧
       foldProof H (leafDigest H bytes) i π = root H leaves := of_decide_eq_true h
@@ -663,11 +757,18 @@ def paddingExtract (hlen : ∀ t data, (H t data).length = 32)
       (leafDigest H bytes) π (paddedLeaves_length leaves) hi2'
       hπlen hfold' (paddedLeaves_length32 hlen leaves) (hlen _ _) with hcur | hwit
   · rw [nthOr_paddedLeaves_of_ge hi hi2'] at hcur
-    exact ⟨leafTag, bytes, paddingTag, [], hcur, by
+    have hpad : (paddingTag, ([] : List UInt8)) ∈ List.replicate
+        (2 ^ depth leaves.length - leaves.length) (paddingTag, []) :=
+      List.mem_replicate.mpr ⟨by omega, rfl⟩
+    exact ⟨⟨leafTag, bytes, paddingTag, [], hcur, by
       intro hpair
       have htag : leafTag = paddingTag := congrArg Prod.fst hpair
-      exact absurd htag (by decide)⟩
-  · exact hwit
+      exact absurd htag (by decide)⟩,
+      List.Mem.head _,
+      List.mem_append.mpr (Or.inl (List.mem_append.mpr (Or.inr hpad)))⟩
+  · exact hwit.mono
+      (fun _ hp => List.Mem.tail _ hp)
+      (fun _ hp => List.mem_append.mpr (Or.inr hp))
 
 /-- **Padding (extraction, full width).** Corollary of `paddingExtract`
 for the maximal same-depth lie, `leaf_count` overstated to the full
@@ -675,7 +776,8 @@ padded width `2 ^ depth n`. -/
 def paddingExtract_full (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest)
     (h : verify H bytes i (2 ^ depth leaves.length) π (root H leaves) = true)
-    (hi : leaves.length ≤ i) : CollisionWitness H :=
+    (hi : leaves.length ≤ i) :
+    LocalWitness H (verifyInputs H bytes i π) (treeInputs H leaves) :=
   paddingExtract hlen leaves bytes i (2 ^ depth leaves.length) π h
     (depth_pow2 _) hi
 
@@ -685,15 +787,17 @@ theorem padding_soundness (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i n' : Nat) (π : List Digest)
     (h : verify H bytes i n' π (root H leaves) = true)
     (hdepth : depth n' = depth leaves.length)
-    (hi : leaves.length ≤ i) : Nonempty (CollisionWitness H) :=
-  ⟨paddingExtract hlen leaves bytes i n' π h hdepth hi⟩
+    (hi : leaves.length ≤ i) :
+    LocalCollision H (verifyInputs H bytes i π) (treeInputs H leaves) :=
+  (paddingExtract hlen leaves bytes i n' π h hdepth hi).toLocal
 
 /-- Padding as a proposition, full-width case. -/
 theorem padding_soundness_full (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest)
     (h : verify H bytes i (2 ^ depth leaves.length) π (root H leaves) = true)
-    (hi : leaves.length ≤ i) : Nonempty (CollisionWitness H) :=
-  ⟨paddingExtract_full hlen leaves bytes i π h hi⟩
+    (hi : leaves.length ≤ i) :
+    LocalCollision H (verifyInputs H bytes i π) (treeInputs H leaves) :=
+  (paddingExtract_full hlen leaves bytes i π h hi).toLocal
 
 /-- The padding statement (`PaddingStmt`, same-depth form, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
