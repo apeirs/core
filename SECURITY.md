@@ -15,7 +15,7 @@ Every security or Red-Team submission (Tier `T4` in [`INCENTIVES.md`](./INCENTIV
 ## Reporting
 
 - **Phase 0 (Pre-Mainnet, No Live Funds at Risk):** Open a PR or linked Issue with your executable reproduction harness, tag it for Tier `T4`, and disclose any AI tools used (`Assisted-by:`).
-- **Sensitive / Private Disclosure:** If you believe a flaw affects an upstream dependency or requires coordinated disclosure, use GitHub Private Vulnerability Reporting on `post-quantum-reserve/core`.
+- **Sensitive / Private Disclosure:** If you believe a flaw affects an upstream dependency or requires coordinated disclosure, use GitHub Private Vulnerability Reporting on `post-quantum-reserve/core`. Do not route embargoed vulnerability details through consumer AI chat sessions or unreviewed third-party MCP servers before a fix is public.
 
 ## Rewards (Credit-Only Mode)
 

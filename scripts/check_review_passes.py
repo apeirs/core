@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 STATUS_CONTEXT = "AGENTS 1.7: Review Passes"
@@ -51,7 +52,7 @@ G1_GLOBS = [
 # and Cursor can all run models from several vendors.
 FAMILY_PATTERNS = [
     ("anthropic", r"\b(claude|opus|sonnet|haiku|fable)\b"),
-    ("openai", r"\b(gpt[-\w.]*|chatgpt|codex|o[1-9](-mini|-pro)?)\b"),
+    ("openai", r"\b(gpt-[\w.]*|chatgpt|codex|o[1-9](-mini|-pro)?)\b"),
     ("google", r"\b(gemini|gemma)\b"),
     ("xai", r"\bgrok\b"),
     ("deepseek", r"\bdeepseek\b"),
@@ -78,6 +79,44 @@ NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.no
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(.+?)\s*-->", re.S)
 NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
+PLACEHOLDER_SESSION_RE = re.compile(
+    r"(?i)^(?:"
+    r"none|null|nil|n/?a|tbd|todo|unknown|unspecified|unavailable|unverified|unexposed|"
+    r"omitted|missing|redacted|placeholder|advisory(?:-only)?|"
+    r"session[-_]?id|no[-_]?session(?:[-_]?id)?|not[-_]?available|not[-_]?exposed|"
+    r"fresh[-_]?session|(?:mcp|web|chat|local|cli|ide)[-_]?session"
+    r")$"
+)
+GENERIC_SESSION_URL_SEGMENTS = {
+    "app", "chat", "chats", "code", "new", "pulls", "issues", "actions", "runs",
+}
+
+
+def valid_session_id(session: str) -> bool:
+    """Return True iff session is a concrete session/request ID or conversation/run URL."""
+    if len(session) < 8 or any(ch in session for ch in "<>{}[]`"):
+        return False
+    if re.fullmatch(r"[\d-]+", session) or PLACEHOLDER_SESSION_RE.fullmatch(session):
+        return False
+    if session.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlsplit(session)
+        if not parsed.netloc:
+            return False
+        segments = [seg for seg in parsed.path.split("/") if seg]
+        tail = segments[-1] if segments else ""
+        has_specific_tail = (
+            len(tail) >= 6
+            and tail.lower() not in GENERIC_SESSION_URL_SEGMENTS
+            and not PLACEHOLDER_SESSION_RE.fullmatch(tail)
+        )
+        query_val = parsed.query.rpartition("=")[2] if "=" in parsed.query else parsed.query
+        frag_val = parsed.fragment.rpartition("=")[2] if "=" in parsed.fragment else parsed.fragment
+        has_specific_query = (
+            (len(query_val) >= 6 and not PLACEHOLDER_SESSION_RE.fullmatch(query_val))
+            or (len(frag_val) >= 6 and not PLACEHOLDER_SESSION_RE.fullmatch(frag_val))
+        )
+        return has_specific_tail or has_specific_query
+    return True
 
 
 def families_in(text: str) -> set[str]:
@@ -137,14 +176,14 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     first = lines[0]
     m = AI_LINE.match(first)
     if m:
-        p = Pass(url, poster, at, "ai", m["handle"], model=m["model"].strip(), session=m["session"])
+        p = Pass(url, poster, at, "ai", m["handle"], model=m["model"].strip(), session=m["session"].strip("`"))
         fams = families_in(p.model)
         if len(fams) == 1:
             p.family = fams.pop()
         else:
             p.problems.append(f"model '{p.model}' does not name exactly one known model family")
-        if len(p.session) < 8 or re.fullmatch(r"[\d-]+", p.session):
-            p.problems.append("session id is missing or looks like a date")
+        if not valid_session_id(p.session):
+            p.problems.append("session id is missing, a placeholder, or looks like a date")
     else:
         m = HUMAN_LINE.match(first)
         if not m:

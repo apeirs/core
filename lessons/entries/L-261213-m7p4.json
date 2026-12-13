@@ -1,0 +1,12 @@
+{
+  "id": "L-261213-m7p4",
+  "date": "2026-12-13",
+  "origin": "PRs #135, #170, #172 and Issue #174 (web-chat/MCP AI reviews without exposed session IDs and placeholder session acceptance)",
+  "mistake": "Web-chat and remote MCP reviews had no canonical uncounted AI provenance header when runtimes omitted session IDs, while check_review_passes.py accepted >=8-char placeholder session tokens and backtick-wrapped authoring session IDs.",
+  "rule": "Reject placeholder, generic-URL, and angle-bracket session tokens (and strip outer backticks before session matching) in check_review_passes.py; use a non-Reviewer line-1 AI provenance header for advisory posts; and restrict remote MCP review tokens to PR/issue comments.",
+  "checks": [
+    "scripts/check_review_passes.py",
+    "scripts/test_check_review_passes.py"
+  ],
+  "coverage": "component"
+}

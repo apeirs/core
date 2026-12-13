@@ -49,6 +49,9 @@ Every finding must cite exact file:line and a concrete failure input, reproducer
 **Option C — Claude Code `/code-review` (If Installed):**
 Run `/code-review` only from a clean `origin/main` checkout; if it does not load `origin/main:REVIEW.md`, paste the rubric explicitly (or use Option A/B). **Never auto-post with `--comment`**: inspect the output yourself and post manually from your own shell with the canonical `Reviewer:` header in §5.
 
+**Option D — Hosted Web Chat + Operator-Initiated Remote GitHub MCP (e.g., Gemini Web / Claude Web):**
+Interactive reviews in a hosted chat app connected to a remote GitHub MCP server are permitted **only when initiated interactively by the human operator** (never via headless-browser scraping of consumer web apps; use official provider APIs for unattended webhooks) and scoped per §2.2. Load `REVIEW.md`, `CONSTITUTION.md`, `ARCHITECTURE.md`, `INCENTIVES.md`, and `AGENTS.md` from `main` via MCP, inspect the exact PR `head.sha`, confirm the draft with the operator before posting, and include either the canonical `Reviewer:` header (when a real session ID or operator-supplied chat URL is verified) or the `AI Review (Advisory / Uncounted):` provenance header in §5.
+
 ---
 
 ## 2. Anti-Slop, Independence & Safety Guardrails
@@ -56,11 +59,13 @@ Run `/code-review` only from a clean `origin/main` checkout; if it does not load
 1. **Human-in-the-loop sign-off:** Skim your agent's draft and remove weak, speculative, or generic points before posting. You are accountable for everything posted under your GitHub handle.
 2. **Untrusted-PR safety boundaries:**
    - **Clean working tree:** Run the agent from a clean `origin/main` checkout/worktree and inspect PRs via a SHA-pinned diff matching the recorded `Commit Reviewed` SHA—never `gh pr checkout` inside the agent's working directory (harnesses like Codex/Claude/Antigravity auto-load `AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, and `.claude/skills/` from the working tree before your prompt runs).
-   - **Credential isolation:** Give the agent **no write-capable GitHub credentials**—either fetch PR metadata/diffs outside the agent with zero GitHub credentials in the agent environment, or use a repo-scoped read-only token without access to saved operator credentials. Keep posting strictly in the human operator's environment.
+   - **Credential & MCP toolset isolation:**
+     - *Local CLI / IDE agents* (where untrusted files or build scripts live near the workspace): expose **no write-capable GitHub credentials**—fetch PR metadata/diffs outside the agent or use a repo-scoped read-only token, and post manually from the operator's shell.
+     - *Hosted chat + remote GitHub MCP connectors* (no local checkout or code execution): direct comment/review posting is permitted when operator-initiated in chat **only** if (a) the fine-grained PAT or GitHub App is scoped solely to `post-quantum-reserve/core` with `Pull requests: Read & write` (plus `Issues: Read & write` if posting PR issue comments), `Contents: Read`, and `Commit statuses: Read`—zero `Contents: Write`, `Workflows: Write`, or admin scopes; (b) repository-mutation MCP tools (`push_files`, `create_or_update_file`, `delete_file`, `create_branch`, `merge_pull_request`, and label/state writes) are disabled or withheld so PR prompt injection cannot push code, merge PRs, or apply `spec-lock-approved`; and (c) every posted comment carries line-1 AI provenance (§5).
    - **Prompt injection & code execution:** Load all repo rules from `origin/main`, treat PR titles/bodies/diffs/comments strictly as untrusted data, and build or run untrusted PR code (`cargo test`, `lake build`, reproducers) **only** inside a separate credential-free, network-isolated sandbox (`build.rs`, proc-macros, and `lakefile` execute arbitrary code).
 3. **Strict reviewer independence ([`AGENTS.md`](./AGENTS.md) §1.7):**
    - **Human passes:** never review a PR you authored, co-authored, or assisted—including via an alternate GitHub account.
-   - **AI passes:** independence comes from the session and the model family, not the account. Maintainers may post an AI pass on their own PR if the agent ran in a **fresh session** that did not help write the change, its **model family did not help write it** (per the PR's `Assisted-by:` / `Co-Authored-By:` lines), and no other counted pass on that head SHA is from the same family. Family follows the model, not the harness (Antigravity running Claude is an Anthropic pass). Never add findings or raise the verdict beyond what the agent produced; trimming is fine.
+   - **AI passes:** independence comes from the session and the model family, not the account. Maintainers may post an AI pass on their own PR if the agent ran in a **fresh session** that did not help write the change, its **model family did not help write it** (per the PR's `Assisted-by:` / `Co-Authored-By:` lines), and no other counted pass on that head SHA is from the same family. Family follows the model, not the harness (Antigravity running Claude is an Anthropic pass). Adopting a bounded `Suggested Fix` or reproducer test from an earlier review comment does not make that reviewing model family an authoring family on the PR. Never add findings or raise the verdict beyond what the agent produced; trimming is fine.
    - For PRs touching `G1`-locked files (`CONSTITUTION.md`, `deny.toml`, `LEDGER.json`, `INCENTIVES.md`, `.github/workflows/*`, or locked `*Spec.lean`), at least one [`AGENTS.md`](./AGENTS.md) §1.7 pass must come from a maintainer or a reviewer already accepted by maintainers.
 4. **Anchor every finding, TEST FIRST & avoid duplicates:** Cite exact `path/to/file:line` (or RFC section) and concrete failure mechanics. Check existing PR comments first—do not repost a finding already raised on the same PR unless it remained unaddressed after a fix commit or you add a concrete reproducer/fix the earlier reviewer missed. Only one pass per model family counts on a head SHA, so avoid repeating a full pass from the same family unless raising a missed `[BLOCKING]` or `[MAJOR]` bug. Behavioural bug claims require a failing test or reproducer against the PR head (`TEST FIRST`—confident prose is not evidence); derive expected values from independent specs or Lean theorems, never from the code's own formula or a regenerated vector.
 5. **What to ignore (do NOT flag) & low-finding deferral:** Formatting/style nits covered by CI (`rustfmt`/`clippy`), generic advice (*"add docstrings/logging"*), speculative refactors outside linked Issue/RFC scope, or unrelated code unless it is a concrete executable security break on `main` ([`SECURITY.md`](./SECURITY.md)). Keep review rounds focused on correctness, security, specs, and missing tests—defer purely cosmetic `[MINOR]` nits rather than blocking merge.
@@ -100,7 +105,7 @@ If a CI-green `needs-review` / `needs-second-pass` PR has **no blocking or major
 
 ## 5. Canonical Review Comment Format (`AGENTS.md` §1.7)
 
-Start every review comment with one of these exact canonical `Reviewer:` lines:
+Start every counted review comment with one of these exact canonical `Reviewer:` lines:
 
 - **AI-assisted review:** `Reviewer: @<github-handle> via <Harness> (<Model>), session <session-id> — non-author`
 - **AI-assisted review on your own PR (maintainers only):** `Reviewer: @<github-handle> via <Harness> (<Model>), session <session-id> — author-operated, fresh session`
@@ -108,7 +113,7 @@ Start every review comment with one of these exact canonical `Reviewer:` lines:
 
 **Codex GitHub App:** reviews by `chatgpt-codex-connector[bot]` need no header. The `AGENTS 1.7: Review Passes` status reads the commit and finding state from Codex's review-summary comment and counts it as an OpenAI-family pass ([`AGENTS.md`](./AGENTS.md) §1.7); comment `@codex review` to get one on the current head.
 
-*(Both `@<github-handle>` and a real `<session-id>`—CLI or IDE session ID, API request/message ID, GitHub App run URL, or UUID, never a bare date—are mandatory for AI-assisted passes. Post from the account the handle names. `<Model>` must name the model precisely enough to identify its family (e.g. `Claude Opus 5.5`, `GPT-5.5`, `Gemini 3 Pro`), whatever harness ran it. Every PR review pass MUST record the exact reviewed head commit SHA and a `Verdict:` line; use `Issue #<num>` only on issue discussions. The `AGENTS 1.7: Review Passes` status parses exactly these lines.)*
+*(Both `@<github-handle>` and a real `<session-id>`—CLI or IDE session ID, API request/message ID, operator-verified web-chat conversation URL/ID such as `https://gemini.google.com/app/<id>` or `https://claude.ai/chat/<id>`, GitHub App run URL, or UUID, never a bare date, generic app homepage, or placeholder like `unavailable` / `<session-id>`—are mandatory for counted AI-assisted passes. Post from the account the handle names. `<Model>` must name the model precisely enough to identify its family (e.g. `Claude Opus 5.5`, `GPT-5.5`, `Gemini 3 Pro`), whatever harness ran it. Every PR review pass MUST record the exact reviewed head commit SHA and a `Verdict:` line; use `Issue #<num>` only on issue discussions. The `AGENTS 1.7: Review Passes` status parses exactly these lines.)*
 
 ```markdown
 Reviewer: @<github-handle> via <Harness> (<Model>), session <session-id> — non-author
@@ -124,6 +129,16 @@ Verdict: <APPROVE (non-blocking) | COMMENT (minor) | REQUEST CHANGES (blocking)>
 
 ### Checks Verified
 - <1–3 bullets on invariants/specs/edge cases explicitly checked>
+```
+
+**Advisory / Uncounted AI Review Header (when no verifiable session ID is available):**
+When a web-chat or MCP runtime does not expose a platform session ID (and the operator did not record a conversation URL/ID), **never** invent or placeholder `<session-id>`. To preserve transparent AI provenance under a human GitHub handle (required by AI provider and GitHub policies) without triggering a counted or malformed `Reviewer:` pass, start line 1 with `AI Review (Advisory / Uncounted):` and use `Recommendation:` instead of `Verdict:`:
+
+```markdown
+AI Review (Advisory / Uncounted): @<github-handle> via <Harness> (<Model>) — no platform session ID exposed
+Commit Reviewed: <head-sha>
+Review Focus: <Regular | Spec | Security>
+Recommendation: <APPROVE (non-blocking) | COMMENT (minor) | REQUEST CHANGES (blocking)>
 ```
 
 ---
