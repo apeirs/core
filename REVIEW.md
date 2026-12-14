@@ -90,6 +90,7 @@ If a CI-green `needs-review` / `needs-second-pass` PR has **no blocking or major
 - **Crypto & DoS hygiene:** Explicit domain separation (leaf vs. internal nodes, `scheme_id`, odd/padding ambiguity), constant-time awareness on secret data, bounded memory/verification work, and deterministic consensus execution (no floats, `HashMap` iteration nondeterminism, or platform-dependent `usize` encoding).
 
 ### C. Lean 4 Specs & Proofs (`lean/`)
+- **Independent reference and scope:** For new or changed verification claims, use the [four evidence items](./docs/verification.md#what-to-include-with-a-new-or-changed-claim). Compare the statement and the definitions that determine its meaning with the approved reference. Check a reachable success and a distinguishing case. For a replacement, check equivalent behavior too. Record missing evidence as unresolved and limit the claim to the object actually checked.
 - **Zero `sorry` / `sorryAx` and zero custom `axiom` declarations**; transitive axioms strictly within `{propext, Classical.choice, Quot.sound}` (`lake exe axioms`).
 - **Spec faithfulness & Spec-Lock:** Verify `*Spec.lean` theorems are not vacuously true or under-constrained and are never weakened; proofs live in `*Proofs.lean` or `lean/CoreLemmas/`; exported Lean ↔ Rust vectors exercise boundary cases.
 
