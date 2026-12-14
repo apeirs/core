@@ -1,7 +1,7 @@
 # Constitution — Non-Negotiable Values & Constraints
 
 **Status:** Active (Phase 0 — Architecture Open via RFCs)  
-**Purpose:** Build a clean-slate, **post-quantum, AI-safe, censorship-resistant decentralized Store of Value**.
+**Purpose:** Build a clean-slate, **post-quantum, AI-safe, censorship-resistant decentralized Store of Value**. Each generation should be able to verify the money it inherits and choose whom, if anyone, to trust with it.
 
 Everything outside this document (consensus topology, PoW algorithm, signature scheme, privacy model, serialization format, and pre-mainnet launch mechanics) is intentionally **open for cryptographers and their agent swarms to design and Red-Team** through [`rfcs/`](./rfcs/README.md).
 
@@ -13,6 +13,9 @@ Everything outside this document (consensus topology, PoW algorithm, signature s
 2. **Hard, Auditable Supply Cap:** Monetary supply follows a deterministic, immutable emission schedule with a hard cap fixed at genesis. Supply integrity must be verifiable by commodity hardware without trusted setups.
 3. **Permanent L1 Ossification:** Once mainnet launches, Layer 1 has **zero admin keys, zero on-chain governance, and zero general-purpose smart contracts**. Simplicity is a security requirement—we do not ship L2 complexity or unnecessary L1 features at genesis.
 4. **Censorship Resistance First:** Any commodity user must be able to run a full verifying node, validate the chain independently, and transact without permission or gatekeepers.
+5. **Independent custody.** Layer 1 must offer self-custody that requires no monitoring or periodic renewal. With the public rules, chain history and their own records and keys, holders must be able to verify those savings and authorize a spend without a designated wallet, AI service, identity check or custodian. Layer 1 must never charge rent on unspent funds or reduce, freeze or reassign them solely for inactivity.
+6. **Spending authority.** A transaction must satisfy the original spending conditions of every output it spends. No person, agent or institution may override those conditions. Given the same transaction and chain context, validity must be independent of who prepared or relayed it.
+7. **Voluntary succession.** A change to Mainnet consensus rules defines a separate protocol. No endorsement gives a successor authority over funds under the original rules. The project must never treat a holder’s silence as consent to migrate.
 
 ---
 
@@ -20,8 +23,8 @@ Everything outside this document (consensus topology, PoW algorithm, signature s
 
 1. **Quantum-Safe Foundations:** Zero elliptic curves or discrete-log assumptions vulnerable to Shor's algorithm. All consensus, signature, and proof primitives must be post-quantum secure (strongly preferring conservative, hash-based or minimal-assumption constructions).
 2. **AI-Safe Security Model:**
-   - Consensus security must resist both **AI-hyperscaler hardware dominance** (evaluating miner skin-in-the-game under [`RFC-002`](./rfcs/002-proof-of-work.md)) and **AI-driven governance/Sybil capture** (eliminated via L1 ossification and PoW).
-   - Security claims must be backed by **machine-checked formal proofs** or **executable fuzz/property tests**, never prose assurances.
+   - Consensus security must resist both **AI-hyperscaler hardware dominance** (evaluating miner skin-in-the-game under [`RFC-002`](./rfcs/002-proof-of-work.md)) and **AI-driven governance/Sybil capture** (addressed through L1 ossification and PoW).
+   - Security claims must be backed by **machine-checked formal proofs** or **executable fuzz/property tests**, never prose assurances. Each claim must identify its assumptions, the property checked and the version of the specification or implementation covered. Tests must not be presented as proofs. A proof about a model extends to an implementation only where the relevant correspondence has also been proved.
 3. **Zero Trusted Setup:** No toxic waste, no multi-party ceremony trust assumptions.
 
 ---
