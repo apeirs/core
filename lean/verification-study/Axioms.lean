@@ -1,26 +1,30 @@
-import Study
+import Lean
+open Lean
 
--- Fail if even one named declaration has no readable report.
-def allowedReport (name line : String) : Bool :=
-  let marker := "'" ++ name ++ "' depends on axioms: ["
-  if line == "'" ++ name ++ "' does not depend on any axioms" then true
-  else if line.startsWith marker && line.endsWith "]" then
-    let names := ((line.splitOn marker)[1]!.splitOn "]")[0]!.splitOn ", "
-    names.all fun n => ["propext", "Classical.choice", "Quot.sound"].contains n
-  else false
+/- Use the environment audit approach from #193. AxiomCheck is built by Lake
+   to typecheck its examples. Its console output plays no role in the audit. -/
+abbrev AuditM := StateM Environment
+
+instance : MonadEnv AuditM where
+  getEnv := get
+  modifyEnv := modify
 
 def main : IO Unit := do
   let source ← IO.FS.readFile "AxiomCheck.lean"
   let names := (source.splitOn "\n").filterMap fun line =>
     match line.splitOn " " with
-    | ["#print", "axioms", name] => some name
+    | ["#print", "axioms", name] => some name.toName
     | _ => none
   unless names.length == 28 && names.eraseDups.length == names.length do
     throw <| IO.userError "Expected 28 distinct study declarations"
-  let out ← IO.Process.output { cmd := "lake", args := #["env", "lean", "AxiomCheck.lean"] }
-  IO.print out.stdout
-  IO.eprint out.stderr
-  unless out.exitCode == 0 do throw <| IO.userError "Study did not elaborate"
-  let reports := (out.stdout.splitOn "\n").filter (fun l => l.startsWith "'")
-  unless reports.length == names.length && (names.zip reports).all (fun p => allowedReport p.1 p.2) do
-    throw <| IO.userError "Missing, unexpected or disallowed study axiom report"
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `Study }] {} 0
+  let allowed := [``propext, ``Classical.choice, ``Quot.sound]
+  for name in names do
+    unless env.contains name do
+      throw <| IO.userError s!"Missing study declaration {name}"
+    let axioms : Array Name := (collectAxioms name : AuditM (Array Name)).run' env
+    IO.println s!"{name} depends on {axioms.toList}"
+    for ax in axioms do
+      unless allowed.contains ax do
+        throw <| IO.userError s!"Unexpected axiom {ax} for {name}"
