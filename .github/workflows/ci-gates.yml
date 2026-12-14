@@ -126,6 +126,44 @@ jobs:
           cargo test --workspace --locked
           cargo test --workspace --locked --release
 
+  g3b-kani:
+    name: "G3b: Kani Bounded Model Checking (core-types)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Kani proof harnesses
+        uses: model-checking/kani-github-action@v1.1
+        with:
+          args: "-p core-types -Z unstable-options --harness-timeout 5m"
+
+  g3c-mutants:
+    name: "G3c: Incremental Mutation Testing (core-types)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository with base history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-mutants
+      - name: Run cargo mutants on PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE_SHA"...HEAD -- 'crates/core-types/**/*.rs' > /tmp/pr.diff
+          if [ -s /tmp/pr.diff ]; then
+            cargo mutants --config .config/mutants.toml --in-diff /tmp/pr.diff -p core-types
+          else
+            echo "No core-types changes in PR diff; skipping."
+          fi
+
   g2-lean4-axioms:
     name: "G2: Lean 4 Build & Standard Axioms"
     runs-on: ubuntu-latest
