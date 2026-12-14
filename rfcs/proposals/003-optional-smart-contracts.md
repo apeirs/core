@@ -84,6 +84,35 @@ If the transaction confirms, the buyer controls 4,900 atoms from it, including t
 
 **Why involve the chain?** For a nontransferable purchase, keep a private invoice and make an ordinary payment. A digest can bind a record to a payment, but two buyers could still hold two receipts. When resale matters, both would have to consume the same earlier output. Only one such spend can survive on a given valid chain. This says nothing about a provider issuing a second origin for the same physical resource.
 
+### Could a replacement agent find an omitted offer?
+
+Take the purchase above and call the sellers A and X. The buyer also invited B for compute and Y for storage. **The same 10,100-atom payment can be the cheapest eligible purchase in one history and 200 atoms too expensive in another.** A receipt alone cannot distinguish them.
+
+In the [procurement experiment][i189], all sellers offer identical terms within their category. Any pair works. Before collecting quotes, the buyer fixes the job, eligible sellers or venue, closing rule, 10,100-atom cap and selection rule. Minimize total debit including a 100-atom fee, breaking ties by seller IDs. These are synthetic offers. No coin exists yet.
+
+| Evidence recovered after the coordinator disappears | What a replacement can establish |
+| --- | --- |
+| Only A (6,000) and X (4,000) | A + X fits the cap. Coverage of the four invitations is unknown. |
+| The same offers plus explicit final declines from B and Y | A + X wins at 10,100 among the four invitees. |
+| B quotes 5,900 and Y quotes 3,900 instead of declining | B + Y wins at 9,900 in all 24 arrival orders. |
+| A separately authorized open venue also records Z offering storage for 3,700 in time | B + Z wins there at 9,700. Z was outside the four invitations. |
+
+**Start with direct replies.** Keep one authenticated final quote or decline per invitee bound to the request and terms. A single coordinator can forward the same records. A missing reply, conflicting prices or a summary from the coordinator leaves the buyer unable to verify coverage. If the order requires complete coverage, withhold a new signature until it can be checked.
+
+**Test a replicated bulletin board only for a job that needs it.** Independent offers need no common arrival order. An open auction needs evidence about which offers qualified. [Setchain][setchain] groups unordered submissions into agreed batches. [pod-core][pod] lets a reader establish a round before which no unseen submission can later be confirmed, under its replica and timing assumptions. Some visible bids can still have uncertain timing. The paper's auction protocol adds a sequencer and a network delay bound.
+
+<details><summary>What the synthetic cutoff test checks</summary>
+
+The [automated replay][procurement] assumes six known observers, a fault budget of one Byzantine observer and no additional omission faults. It starts with authenticated, gap-free log prefixes as a premise. It computes the timestamp bounds in [Algorithm 3][pod] for those parameters. The buyer requires confirmation strictly before round 10. First check that unseen bids cannot qualify. Then check each visible bid. If its bounds span the cutoff, this buyer declines to decide.
+
+Give each observer a timestamp of 9 or 10 for Z. Of the 64 assignments, seven establish timely eligibility, seven exclude Z and 50 leave timing unresolved. These are exhaustive cases for two timestamps, with no probabilities attached. If only A's eligibility is uncertain, B + Y still wins with or without A. A stable price and a complete list of qualifying offers are separate claims.
+
+This tests arithmetic and buyer policy only. Signature verification, log construction, real delays, independent implementations and the full auction protocol remain untested. Compare retained bytes, post-quantum verification cost, refusals and disclosure of losing bids before recommending any service.
+
+</details>
+
+**Check outstanding authorizations separately.** In the [handover exercise][i183], assume A + X and B + Y already have all signatures. If both spend the same buyer output, at most one can settle on a single valid history. The older purchase can still win. If the replacement uses a second independent output, the two purchases can cost 20,000 together. A new ranking cannot withdraw the original signatures. No board result can authorize a spend, establish delivery or change block validity or chain selection. Ordinary savings must remain recoverable if every observer disappears.
+
 ### Six outcomes to check
 
 Expand each case to compare the native payment, both reservation records and delivery. These are expected observations in the experiment. Each case starts independently with the same two sellers and assumes no unrelated spend.
@@ -264,6 +293,7 @@ for shape in [(1, 2, 0), (1, 2, 1), (2, 3, 1), (3, 5, 1), (3, 5, 2)]:
 1. What can a buyer do with this design that two private receipts cannot provide?
 2. Can a successor recover one right without possessing the other seller’s private terms?
 3. Which specific payment fails if Mainnet keeps only `SingleSig`, and what is the smallest enforceable condition it lacks?
+4. Which purchase needs an open set of bids? Would the owner require evidence for every eligible bid or only evidence that any unresolved bid cannot improve the outcome?
 
 ---
 
@@ -277,6 +307,11 @@ for shape in [(1, 2, 0), (1, 2, 1), (2, 3, 1), (3, 5, 1), (3, 5, 2)]:
 [wire]: https://github.com/post-quantum-reserve/core/blob/7823d9ed1fd1b029dd9613e67e6d12a677764226/rfcs/specs/wave2-tier1-consensus.md#L96-L176
 [gate]: https://github.com/post-quantum-reserve/core/blob/7823d9ed1fd1b029dd9613e67e6d12a677764226/rfcs/specs/wave2-tier1-consensus.md#L270-L279
 [i105]: https://github.com/post-quantum-reserve/core/issues/105
+[i183]: https://github.com/post-quantum-reserve/core/issues/183
+[i189]: https://github.com/post-quantum-reserve/core/issues/189
+[procurement]: ../../scripts/test_procurement.py
+[pod]: https://doi.org/10.4230/LIPIcs.DISC.2025.4
+[setchain]: https://arxiv.org/abs/2509.09795
 [i144]: https://github.com/post-quantum-reserve/core/issues/144
 [i151]: https://github.com/post-quantum-reserve/core/issues/151
 [i154]: https://github.com/post-quantum-reserve/core/issues/154
