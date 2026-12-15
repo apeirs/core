@@ -5,7 +5,7 @@ src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
-python3 "$src/verify.py"
+python3 "$src/adapter.py"
 python3 "$src/test_gate.py"
 cd "$work"
 core=bitcoin-29.0-x86_64-linux-gnu.tar.gz
@@ -24,5 +24,6 @@ chmod 700 T2.10.0
 export EMULATOR="$work/T2.10.0" PATH="$work/bitcoin-29.0/bin:$PATH" HOME="$work"
 python3 "$src/run.py"
 if [[ -n ${AEGIS_OUTPUT:-} ]]; then
-  (set -C; cat capture.json > "$AEGIS_OUTPUT")
+  mkdir "$AEGIS_OUTPUT"
+  cp one.json two.json three.json "$AEGIS_OUTPUT/"
 fi

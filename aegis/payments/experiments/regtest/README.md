@@ -1,35 +1,49 @@
-# A confirmed Bitcoin payment on private regtest
+# Bitcoin payment checks on isolated regtest
 
-[Handoff #227](https://github.com/post-quantum-reserve/core/issues/227) · [Wallet comparison #218](https://github.com/post-quantum-reserve/core/issues/218) · [Earlier experiments #232](https://github.com/post-quantum-reserve/core/pull/232)
+[Payment sprint #217](https://github.com/post-quantum-reserve/core/issues/217) · [Host integration #227](https://github.com/post-quantum-reserve/core/issues/227)
 
-**The first signature appeared before the end of the conversation.** In [the capture](fixture.json), request 24 of 25 carries input 0's signature while asking for input 1. Request 25 finishes and carries input 1's signature. A verifier that waits for TXFINISHED has missed a release. The earlier one-input fixtures returned their only signature at finish. Neither timing is a universal rule.
+The host evaluates an instruction before calling SignTx. After signing, it checks that the returned transaction spends exactly the approved inputs and pays exactly the ordered outputs, then verifies every witness signature before submitting the payment to the private node. No mainnet, user wallet, physical device or external node.
 
 ## Reproduce
 
-Use a disposable Linux x86_64 environment with glibc, SDL2, SDL2_image, curl, tar, sha256sum, Python 3.12 and no connected hardware. Run these commands in this directory. The first line assumes a fresh virtual environment.
+Use disposable Linux x86_64 with glibc, SDL2, SDL2_image, curl, tar, sha256sum and a fresh Python 3.12 virtual environment. Run from this directory.
 
 ```sh
-python3 -m pip install trezor==0.20.2 python-bitcoinlib==0.12.2 bech32==1.2.0 cryptography==51.0.1
+python3 -m pip install -r requirements.txt
 bash replay.sh
 ```
 
-The script verifies the fixture, runs negative controls and checks pinned hashes before starting [Bitcoin Core 29.0](https://bitcoincore.org/bin/bitcoin-core-29.0/) and [Trezor T2T1 2.10.0](https://data.trezor.io/dev/firmware/releases/emulators-new/T2T1/trezor-emu-core-T2T1-v2.10.0). For offline replay set AEGIS_CACHE to an absolute directory containing bitcoin-29.0-x86_64-linux-gnu.tar.gz and T2.10.0. Leave local ports 28443 and 23941–23943 free. The test uses fresh temporary directories, disabled peer networking, regtest RPC and emulator loopback traffic. No external node, recipient, wallet, hardware or key input. Use a trusted isolated host. Dependencies and the debugger are trusted. Transitive packages are not locked.
+The script first verifies the three captures and runs negative controls. It then checks the digests of [Bitcoin Core 29.0](https://bitcoincore.org/bin/bitcoin-core-29.0/) and the [T2T1 2.10.0 emulator](https://data.trezor.io/dev/firmware/releases/emulators-new/T2T1/trezor-emu-core-T2T1-v2.10.0). Each case gets its own temporary profile, regtest chain, synthetic account and miner. RPC and emulator traffic stay on loopback with peer networking disabled. Leave local ports 28443 and 23941–23943 free. Use an isolated host with no devices attached. Direct Python dependencies are pinned. Transitive dependencies and system libraries are trusted.
 
-To retain a new public test record, set AEGIS_OUTPUT to an unused absolute file path. The temporary profiles are deleted. Random wallet keys, output order, signatures, block hashes and transaction IDs can differ. To check only the published evidence run `python3 verify.py` and `python3 test_gate.py`.
+For offline runs set AEGIS_CACHE to an absolute directory containing bitcoin-29.0-x86_64-linux-gnu.tar.gz and T2.10.0. To retain fresh public records set AEGIS_OUTPUT to an unused absolute directory name. The script creates one.json, two.json and three.json there. Keys, order, signatures and hashes may change. For offline fixture checks alone run `python3 adapter.py` and `python3 test_gate.py`.
 
-## What happened
+## The checked boundary
 
-1. A fresh disposable emulator exported a public test account at m/84'/1'/0'. Core derived native witness addresses from its tpub via descriptors. The harness compared them with emulator derivations.
-2. Core mined mature coins, created a two-input, three-output funding transaction and mined it. Output zero used change branch index 0. The harness located outputs 1 and 2 by script, checked the txid without witnesses and queried the confirmed UTXOs for 120,000 and 80,000 sats.
-3. The host constructed a version 2 payment with two native witness inputs, a synthetic 50,000 sat recipient and 149,000 sat change. It searched this fresh account's sole previous transaction for the next unused change script (1/1), shuffled outputs and froze the unsigned bytes before signing. The published example has change first. The fee is 1,000 sats.
-4. trezorlib drove SignTx with serialization enabled, answered the emulator and auto-confirmed prompts. The fixture preserves every 64-byte normal-channel packet from SignTx through TXFINISHED, including button messages, directions, padding, repeated requests and result fields. The 72 packets represent 56 protobuf messages. Initialization, account export, debug traffic and RPC authentication are excluded. Only the disposable account's public data is included.
-5. Before submitting the payment the harness checked byte identity after stripping witnesses, the funding txid, both output references, witness key hashes, both BIP143 SIGHASH_ALL signatures with the selected funding amounts and the fee. It replayed relevant fields of each request and response, checked coverage and verified the reassembled chunks and indexed signatures against the returned transaction. Any error stops execution. Core then ran testmempoolaccept, accepted the payment, mined one block and verified a transaction inclusion proof.
-6. The recorded txid is `93a2f308d409b6f813a9031126b520ba9aef7317f5138e924ebf934b72e76fa9`. Offline replay checks both transaction identifiers and the two-leaf inclusion proof against the recorded block header. This establishes internal consistency. Confirmation on the private chain is observed during live replay. The fixture alone cannot establish chain history.
+[verify.py](verify.py) takes plain transaction bytes. Its two functions have no transport dependency. A later PSBT reader would need to extract and validate the same inputs.
 
-## Limits and next specification
+* `pre_sign(instruction, descriptor, previous, unsigned)` returns match with immutable approved bytes, fee and debit, hold for missing evidence or reject for conflicting data. Only match may proceed. The instruction fixes the network, account, recipient script, amount in satoshis, inclusive fee and debit caps, change index and ordered outpoints with full paths. Previous transaction bytes are keyed by raw txid in wire order. The record stores human-readable txid hex. The selected output's script and value come from the hash-checked previous transaction.
+* The supported descriptors are exactly the checksummed external and internal wpkh ranges for one Regtest BIP84 account tpub at m/84'/1'/0'. The validator checks both descriptors and derives all funding scripts and the change script offline with embit. During live replay Core validates the descriptors and derives addresses independently of the emulator. The last two indices may refer to an external or previous internal output. The account origin above the exported key is assumed.
+* The unsigned profile requires version 2, locktime zero, final sequences, empty scriptSigs, no witness, one to three distinct inputs and exactly one payment plus one change output in either order. Fee is input total minus output total. Debit is input total minus owned change. The chosen output order is frozen at match.
+* `post_sign(approved, previous, signed)` checks exact witness-stripped identity, previous hashes and selected outputs, compressed public keys and each BIP143 SIGHASH_ALL signature. Version, sequence and locktime are already bound by byte identity. It cannot stop use of a signature already released.
 
-This is a test host. The payment template stands in for approval. The synthetic instruction and proposal share a process. No authenticated user instruction, human observation, arbitrary account discovery, concurrency handling, reliable address reservation or production transport is implemented. The offline checker relies on the live derivation checks for ownership. The decoded field checks are profile-specific and do not enforce canonical protobuf. The payment gate can stop this host submitting a mismatch. It cannot revoke a signature or constrain another broadcaster.
+[run.py](run.py) creates synthetic instructions and funds, runs the checks around the emulator and verifies mempool acceptance, confirmation and inclusion. [adapter.py](adapter.py) checks recorded messages and result chunks separately. The test harness uses LGPL-3.0-only trezorlib. A production transport needs separate implementation or a license decision. No firmware protocol theorem is assumed.
 
-The [#229 model](https://github.com/post-quantum-reserve/core/blob/11399eaa7dbfe4aa4f5720b9f6dbede311680825/aegis/payments/pilot/trezor/Session.lean) requires a bare finish. Its Oracle.lean and oracle.py describe synthetic one-input Testnet tables. Keep those historical tests. Neither can represent this two-input Regtest exchange. Do not erase serialized fields to make a fixture pass. Use these observations to require a new reference decoder to preserve result fields, answer coverage and exact order. Test interruption and cancellation before extending the proof. The authority must be checked before sending any response capable of releasing a signature, including earlier releases than observed here.
+## Public observations
 
-Use trezorlib (LGPL-3.0-only) only as external test tooling. No Rust dependency or license policy change. A release needs a separately reviewed transport and schema implementation. Freeze the next statement and fixture scope separately before proof work, with independent review under #231. These observations were collected by the implementer and are public development cases. No comparative wallet result follows.
+Request numbers include TXFINISHED. Paths below omit the account prefix.
+
+| Capture | Input paths | Requests | Signature positions |
+| --- | --- | ---: | --- |
+| [One](one.json) | 0/12 | 14 | 14 |
+| [Two](fixture.json) | 0/0, 0/1 | 25 | 24, 25 |
+| [Three](three.json) | 0/7, 1/0, 0/3 | 38 | 36, 37, 38 |
+
+The original two-input [recording](https://github.com/post-quantum-reserve/core/blob/bccd6738283dd4e1cc33a04b1b0887047dd398ef/aegis/payments/experiments/regtest/fixture.json) has added instruction and descriptor metadata reconstructed from the original test settings. Its packets and transaction bytes are unchanged. The three-input test spends a funded internal-branch output. Its path alone cannot establish how an earlier payment was authorized.
+
+These are observations on one emulator build. The normal-channel recordings include packet framing, prompts, acknowledgements and serialized results. They exclude debugging, initialization and RPC credentials. Prompt names and ordering do not establish screen contents or human consent. The offline inclusion check binds the txid to a recorded two-leaf block header. Live Core establishes confirmation in the isolated chain.
+
+The instruction, funding facts and account are explicit test inputs in one process. There is no independent authentication, protection against a compromised adapter, durable change reservation, proof of chain history, verified production executable or measured advantage over Suite or Sparrow. The post-sign gate governs only this host's broadcast.
+
+## Regression coverage
+
+The required repository Python test job discovers `scripts/test_aegis_regtest.py` without third-party packages. It exercises the same decision, change identification and limit checks used by the host. It does not install the wallet dependencies. Run the separate replay above for descriptor derivation, parsing, signatures, session checks and live confirmations. The lesson entries L-261215-aln6 and L-261215-stfm track those boundaries.

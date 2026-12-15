@@ -299,5 +299,42 @@
   "wtxid": "2b26ce398b42721e90c0294db9435aad38b8f4f9168ac4b6e8c68c677742348b",
   "block": "220a37ecbfcf69700a1e7258cc6579394fed26699f15ee35be811ef1853b229c",
   "confirmations": 1,
-  "proof": "00000020f0a93d2c67b6a39b2f81e08f6ae2cc6409fb0ca8eb9128dbf0521fe3a418c9221b23babd35208231c810d694dba3a5febc080c4807f77208b23ac5275c11f84d1669216bffff7f20000000000200000002e6b4e5155c6d76b49259bb814a30089359137f961f24910712fd08be326b4d55a96fe7724b93bf4e928e13f51773ef9aba20b5261103a913f8b609d408f3a2930105"
+  "proof": "00000020f0a93d2c67b6a39b2f81e08f6ae2cc6409fb0ca8eb9128dbf0521fe3a418c9221b23babd35208231c810d694dba3a5febc080c4807f77208b23ac5275c11f84d1669216bffff7f20000000000200000002e6b4e5155c6d76b49259bb814a30089359137f961f24910712fd08be326b4d55a96fe7724b93bf4e928e13f51773ef9aba20b5261103a913f8b609d408f3a2930105",
+  "descriptor": [
+    "wpkh(tpubDDjDqtkgj6pZh1S6JURY5YcgcqSWsk8PCKc9GWGUWZeTRA2jBfNo1Q8zp5FFXwygsTvg2AK7kxCAvrs7fHtEhFRCXBLUtJAKvPfvUguzQTh/0/*)#epg6qsaw",
+    "wpkh(tpubDDjDqtkgj6pZh1S6JURY5YcgcqSWsk8PCKc9GWGUWZeTRA2jBfNo1Q8zp5FFXwygsTvg2AK7kxCAvrs7fHtEhFRCXBLUtJAKvPfvUguzQTh/1/*)#g4dma9dk"
+  ],
+  "instruction": {
+    "network": "regtest",
+    "account": "tpubDDjDqtkgj6pZh1S6JURY5YcgcqSWsk8PCKc9GWGUWZeTRA2jBfNo1Q8zp5FFXwygsTvg2AK7kxCAvrs7fHtEhFRCXBLUtJAKvPfvUguzQTh",
+    "recipient_script": "00140102030405060708090a0b0c0d0e0f1011121314",
+    "amount": 50000,
+    "fee_cap": 1000,
+    "debit_cap": 51000,
+    "change_index": 1,
+    "inputs": [
+      {
+        "txid": "592a3be3451a8b23bffd8141912d44aa25c0edab70b86a5ddab533a3c963351f",
+        "vout": 1,
+        "path": [
+          2147483732,
+          2147483649,
+          2147483648,
+          0,
+          0
+        ]
+      },
+      {
+        "txid": "592a3be3451a8b23bffd8141912d44aa25c0edab70b86a5ddab533a3c963351f",
+        "vout": 2,
+        "path": [
+          2147483732,
+          2147483649,
+          2147483648,
+          0,
+          1
+        ]
+      }
+    ]
+  }
 }
