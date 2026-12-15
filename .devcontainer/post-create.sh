@@ -21,5 +21,7 @@ cargo test --workspace --locked
 (cd lean/mersenne31 && lake build)
 (cd lean/monetary-invariants && lake build)
 (cd lean/open-challenges && lake build)
+(cd lean/aegis && lake build)
+cargo test --manifest-path aegis/reader-rust/Cargo.toml --locked
 
 echo "Dev container ready! Run 'cargo test --workspace --locked' or prove an open challenge in lean/open-challenges/."

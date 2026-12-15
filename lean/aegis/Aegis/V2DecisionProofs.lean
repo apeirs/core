@@ -48,7 +48,7 @@ theorem v2_violation_precedence : V2ViolationPrecedenceStmt := by
     · have hD : decide (pol.budget < ctx.settledPaid + maxPending [] (ctx.candidate :: ctx.liveOrders)) = true :=
         decide_eq_true hBud
       simp [hD]
-  rw [if_pos hCond]
+  rw [ite_eq_left hCond]
 
 /-- Anti-vacuity distinguishing controls across trial Cases A-N and BIP 68 boundaries (`aegis/trial.md`). -/
 theorem v2_trial_decision_controls :

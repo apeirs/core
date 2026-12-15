@@ -39,7 +39,7 @@ theorem v4_reachable_handover_witness :
   let s₁ : IsolatedState := { s₀ with operatingSats := s₀.operatingSats - 31000 }
   let s₂ : IsolatedState := { s₁ with handoverCount := s₁.handoverCount + 1 }
   let s₃ : IsolatedState := { s₂ with elapsedBlocks := s₂.elapsedBlocks + 25920 }
-  refine ⟨s₃, ?_, rfl, ?_, rfl, rfl⟩
+  refine ⟨s₃, ?_, rfl, ?_, rfl, Nat.zero_add 25920⟩
   · have hLe : 31000 ≤ s₀.operatingSats := by
       show 31000 ≤ 60000
       omega
