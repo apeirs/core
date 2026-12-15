@@ -17,6 +17,15 @@ def canonical_order_tuple(order: dict) -> tuple[int, tuple[int, ...], int, int]:
     )
 
 
+def is_order_well_formed(order: dict) -> bool:
+    inps = [int(x) for x in order["inputs"]]
+    return (
+        bool(inps)
+        and len(set(inps)) == len(inps)
+        and int(order["matched_owner_change"]) <= int(order["verified_input_sum"])
+    )
+
+
 def order_debit(order: dict) -> int:
     val = int(order["verified_input_sum"]) - int(order["matched_owner_change"])
     if val < 0:
@@ -69,49 +78,54 @@ def evaluate_trial_case(case: dict) -> dict:
     live = list(case["live_orders"])
     raw = [cand] + live
 
-    for o in raw:
-        if not o["inputs"] or int(o["matched_owner_change"]) > int(o["verified_input_sum"]):
-            return {
-                "verdict": "REJECT",
-                "before": 0,
-                "if_authorized": 0,
-                "further_if_confirmed": 0,
-                "minimum_retained": 0,
-            }
+    cand_valid = is_order_well_formed(cand)
+    live_valid = all(is_order_well_formed(o) for o in live)
 
     settled = int(case["settled_paid"])
     snap_bal = int(case["snapshot_balance"])
 
-    dedup_comb, can_search = reconcile_distinct_orders(raw)
+    candidate_debit = (
+        order_debit(cand) if (bool(case["prevout_verified"]) and cand_valid) else None
+    )
+    min_known_pending = candidate_debit if candidate_debit is not None else 0
+
+    if cand_valid and live_valid:
+        dedup_comb, dedup_ok = reconcile_distinct_orders(raw)
+    else:
+        dedup_comb, dedup_ok = [], False
+
+    can_search = cand_valid and live_valid and dedup_ok
     if can_search:
         dedup_live, _ = reconcile_distinct_orders(live)
         max_live = enumerate_max_subset_debit(set(), dedup_live)
         max_comb = enumerate_max_subset_debit(set(), dedup_comb)
         further = enumerate_max_subset_debit(set(int(x) for x in cand["inputs"]), dedup_live)
-        before = settled + max_live
-        if_authorized = settled + max_comb
-        min_retained = max(0, snap_bal - max_comb)
+        raw_before = settled + max_live
+        raw_if_auth = settled + max_comb
+        raw_min_ret = max(0, snap_bal - max_comb)
     else:
         max_comb = 0
-        before = 0
-        if_authorized = 0
+        raw_before = 0
+        raw_if_auth = 0
         further = 0
-        min_retained = 0
+        raw_min_ret = 0
 
-    cand_inps = [int(x) for x in cand["inputs"]]
-    cand_clean = bool(cand_inps) and len(set(cand_inps)) == len(cand_inps)
+    effective_pend = max_comb if can_search else min_known_pending
+
     protected = set(int(x) for x in case["protected_outpoints"])
     touches_prot = any(bool(protected & set(int(x) for x in o["inputs"])) for o in raw)
     fee_viol = bool(case["fee_known"]) and int(case["fee_sats"]) > int(case["fee_cap"])
-    bud_viol = can_search and (if_authorized > int(case["budget"]))
-    floor_viol = can_search and bool(case["prevout_verified"]) and (snap_bal < int(case["reserve_floor"]) + max_comb)
+    bud_viol = (settled + effective_pend) > int(case["budget"])
+    floor_viol = bool(case["prevout_verified"]) and (
+        snap_bal < int(case["reserve_floor"]) + effective_pend
+    )
 
     if (
         not case["minimal_encoding"]
         or not case["prevout_consistent"]
         or not case["recipient_matches"]
         or not case["change_script_matches"]
-        or not cand_clean
+        or not cand_valid
         or fee_viol
         or touches_prot
         or bud_viol
@@ -131,12 +145,22 @@ def evaluate_trial_case(case: dict) -> dict:
     else:
         verdict = "MATCH"
 
+    bounds_known = (
+        cand_valid
+        and bool(case["prevout_verified"])
+        and bool(case["change_control_known"])
+        and bool(case["inventory_complete"])
+        and bool(case["within_order_cap"])
+        and can_search
+    )
+
     return {
         "verdict": verdict,
-        "before": before,
-        "if_authorized": if_authorized,
-        "further_if_confirmed": further,
-        "minimum_retained": min_retained,
+        "candidate_debit": candidate_debit,
+        "before": raw_before if bounds_known else None,
+        "if_authorized": raw_if_auth if bounds_known else None,
+        "further_if_confirmed": further if bounds_known else None,
+        "minimum_retained": raw_min_ret if bounds_known else None,
     }
 
 

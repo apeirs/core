@@ -74,18 +74,33 @@ fn main() {
                 inventory_complete: parse_bool(&args[14]),
                 within_order_cap: parse_bool(&args[15]),
                 snapshot_balance: parse_u64(&args[16]),
-                settled_paid: parse_u64(&args[17].split('/').next().unwrap_or("0")),
-                candidate: parse_order(args[17].split('/').nth(1).unwrap_or("")),
+                settled_paid: {
+                    let Some((paid_s, _)) = args[17].split_once('/') else {
+                        process::exit(2);
+                    };
+                    parse_u64(paid_s)
+                },
+                candidate: {
+                    let Some((_, cand_s)) = args[17].split_once('/') else {
+                        process::exit(2);
+                    };
+                    parse_order(cand_s)
+                },
                 live_orders,
+            };
+            let fmt_opt = |v: Option<u64>| match v {
+                Some(n) => n.to_string(),
+                None => "null".to_string(),
             };
             let rep = evaluate_proposal(&pol, &ctx);
             println!(
-                "{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}",
                 rep.verdict.as_str(),
-                rep.before,
-                rep.if_authorized,
-                rep.further_if_confirmed,
-                rep.minimum_retained
+                fmt_opt(rep.candidate_debit),
+                fmt_opt(rep.before),
+                fmt_opt(rep.if_authorized),
+                fmt_opt(rep.further_if_confirmed),
+                fmt_opt(rep.minimum_retained)
             );
         }
         "firewall" => {

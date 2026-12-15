@@ -11,6 +11,10 @@ def boolStr : Bool → String
   | true => "true"
   | false => "false"
 
+def optNatJson : Option Nat → String
+  | some n => toString n
+  | none => "null"
+
 def polDefault : Policy := ⟨60000, 940000, 1000, [0]⟩
 def candP : Order := ⟨10, 2, [], 60000, 29000⟩
 def orderOA : Order := ⟨11, 1, [], 40000, 0⟩
@@ -22,6 +26,9 @@ def baseCtx : EvalContext := {
   feeKnown := true, feeSats := 1000, inventoryComplete := true, withinOrderCap := true,
   snapshotBalance := 1000000, settledPaid := 0, candidate := candP, liveOrders := [orderOB]
 }
+
+def exact15Live : List Order :=
+  (List.range 15).map (fun i => ⟨100 + i, 10 + (i % 3), [], 1000 + i, 0⟩)
 
 def oversizedLive16 : List Order :=
   (List.range 16).map (fun i => ⟨100 + i, 100 + i, [], 1000, 0⟩)
@@ -44,20 +51,26 @@ def trialCases : List (String × Policy × EvalContext) := [
   ("case_N_unknown_change_control", polDefault, { baseCtx with changeControlKnown := false }),
   ("case_O_conflicting_order_id", polDefault, { baseCtx with liveOrders := [⟨10, 2, [], 60000, 20000⟩] }),
   ("case_P_identical_duplicate_copies", polDefault, { baseCtx with liveOrders := [orderOB, orderOB, orderOB] }),
-  ("case_Q_oversized_17_orders_cap_false", polDefault, { baseCtx with withinOrderCap := false, liveOrders := oversizedLive16 })
+  ("case_Q_oversized_17_orders_cap_false", polDefault, { baseCtx with withinOrderCap := false, liveOrders := oversizedLive16 }),
+  ("case_R_candidate_change_exceeds_inputs", polDefault, { baseCtx with candidate := ⟨10, 2, [], 60000, 60001⟩ }),
+  ("case_S_live_order_duplicate_inputs", polDefault, { baseCtx with liveOrders := [⟨11, 1, [1], 40000, 0⟩] }),
+  ("case_T_live_order_change_exceeds_inputs", polDefault, { baseCtx with liveOrders := [⟨11, 1, [], 40000, 40001⟩] }),
+  ("case_U_settled_breach_oversized_inventory", { polDefault with budget := 39999 }, { baseCtx with settledPaid := 40000, withinOrderCap := false, liveOrders := oversizedLive16 }),
+  ("case_V_exact_16_distinct_orders_match", polDefault, { baseCtx with liveOrders := exact15Live })
 ]
 
 def orderToJson (o : Order) : String :=
   let inputs := String.intercalate ", " ((orderInputs o).map toString)
-  s!"\{\"order_id\": {o.orderId}, \"inputs\": [{inputs}], \"verified_input_sum\": {o.verifiedInputSum}, \"matched_owner_change\": {o.matchedOwnerChange}, \"debit\": {orderDebit o}}"
+  let debStr := if orderWellFormed o then toString (orderDebit o) else "null"
+  s!"\{\"order_id\": {o.orderId}, \"inputs\": [{inputs}], \"verified_input_sum\": {o.verifiedInputSum}, \"matched_owner_change\": {o.matchedOwnerChange}, \"debit\": {debStr}}"
 
 def caseToJson (entry : String × Policy × EvalContext) : String :=
   let (label, pol, ctx) := entry
   let v := decideProposal pol ctx
-  let (beforeVal, ifAuthVal, furtherVal, minRetVal) := reportAmounts ctx
+  let rep := reportAmounts ctx
   let liveJson := String.intercalate ", " (ctx.liveOrders.map orderToJson)
   let protJson := String.intercalate ", " (pol.protectedOutpoints.map toString)
-  s!"    \{\"label\": \"{label}\", \"budget\": {pol.budget}, \"reserve_floor\": {pol.reserveFloor}, \"fee_cap\": {pol.feeCap}, \"protected_outpoints\": [{protJson}], \"in_profile\": {boolStr ctx.inProfile}, \"minimal_encoding\": {boolStr ctx.minimalEncoding}, \"prevout_verified\": {boolStr ctx.prevoutVerified}, \"prevout_consistent\": {boolStr ctx.prevoutConsistent}, \"recipient_matches\": {boolStr ctx.recipientMatches}, \"change_script_matches\": {boolStr ctx.changeScriptMatches}, \"change_control_known\": {boolStr ctx.changeControlKnown}, \"fee_known\": {boolStr ctx.feeKnown}, \"fee_sats\": {ctx.feeSats}, \"inventory_complete\": {boolStr ctx.inventoryComplete}, \"within_order_cap\": {boolStr ctx.withinOrderCap}, \"snapshot_balance\": {ctx.snapshotBalance}, \"settled_paid\": {ctx.settledPaid}, \"candidate\": {orderToJson ctx.candidate}, \"live_orders\": [{liveJson}], \"before\": {beforeVal}, \"if_authorized\": {ifAuthVal}, \"further_if_confirmed\": {furtherVal}, \"minimum_retained\": {minRetVal}, \"verdict\": \"{verdictStr v}\"}"
+  s!"    \{\"label\": \"{label}\", \"budget\": {pol.budget}, \"reserve_floor\": {pol.reserveFloor}, \"fee_cap\": {pol.feeCap}, \"protected_outpoints\": [{protJson}], \"in_profile\": {boolStr ctx.inProfile}, \"minimal_encoding\": {boolStr ctx.minimalEncoding}, \"prevout_verified\": {boolStr ctx.prevoutVerified}, \"prevout_consistent\": {boolStr ctx.prevoutConsistent}, \"recipient_matches\": {boolStr ctx.recipientMatches}, \"change_script_matches\": {boolStr ctx.changeScriptMatches}, \"change_control_known\": {boolStr ctx.changeControlKnown}, \"fee_known\": {boolStr ctx.feeKnown}, \"fee_sats\": {ctx.feeSats}, \"inventory_complete\": {boolStr ctx.inventoryComplete}, \"within_order_cap\": {boolStr ctx.withinOrderCap}, \"snapshot_balance\": {ctx.snapshotBalance}, \"settled_paid\": {ctx.settledPaid}, \"candidate\": {orderToJson ctx.candidate}, \"live_orders\": [{liveJson}], \"candidate_debit\": {optNatJson rep.candidateDebit}, \"before\": {optNatJson rep.before}, \"if_authorized\": {optNatJson rep.ifAuthorized}, \"further_if_confirmed\": {optNatJson rep.furtherIfConfirmed}, \"minimum_retained\": {optNatJson rep.minimumRetained}, \"verdict\": \"{verdictStr v}\"}"
 
 def firewallSamples : List (String × Nat × Nat × Nat × Nat × Nat × String × PayloadClassification) := [
   ("binance_eip7702_0x05_delegation", 100, 2, 2, 1000, 1000, "EIP7702_0x05", PayloadClassification.eip7702Delegation0x05),
@@ -94,7 +107,7 @@ def main : IO Unit := do
   let bipLines := String.intercalate ",\n" (bip68Samples.map bip68ToJson)
   let json := String.intercalate "\n" [
     "{",
-    "  \"schema_version\": \"1.0.0\",",
+    "  \"schema_version\": \"1.1.0\",",
     "  \"generated_by\": \"lean/aegis (lake exe export-vectors)\",",
     "  \"trial_decision_vectors\": [",
     caseLines,

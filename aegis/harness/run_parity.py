@@ -18,6 +18,10 @@ def fmt_order(o: dict) -> str:
     return f"{o['order_id']}:{inps}:{o['verified_input_sum']}:{o['matched_owner_change']}"
 
 
+def parse_opt_int(tok: str) -> int | None:
+    return None if tok == "null" else int(tok)
+
+
 def main() -> int:
     vectors_path = ROOT / "vectors" / "aegis_vectors.json"
     manifest_path = ROOT / "aegis" / "manifests" / "trial-manifest.json"
@@ -36,6 +40,7 @@ def main() -> int:
         ref_out = reader_ref.evaluate_trial_case(case)
         expected = {
             "verdict": case["verdict"],
+            "candidate_debit": case["candidate_debit"],
             "before": case["before"],
             "if_authorized": case["if_authorized"],
             "further_if_confirmed": case["further_if_confirmed"],
@@ -72,10 +77,11 @@ def main() -> int:
         raw = subprocess.check_output(cmd, text=True).strip().split("|")
         rust_out = {
             "verdict": raw[0],
-            "before": int(raw[1]),
-            "if_authorized": int(raw[2]),
-            "further_if_confirmed": int(raw[3]),
-            "minimum_retained": int(raw[4]),
+            "candidate_debit": parse_opt_int(raw[1]),
+            "before": parse_opt_int(raw[2]),
+            "if_authorized": parse_opt_int(raw[3]),
+            "further_if_confirmed": parse_opt_int(raw[4]),
+            "minimum_retained": parse_opt_int(raw[5]),
         }
         if rust_out != expected:
             raise AssertionError(f"reader-rust mismatch on {case['label']}: {rust_out} != {expected}")

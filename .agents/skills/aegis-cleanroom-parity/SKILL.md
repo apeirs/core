@@ -9,11 +9,12 @@ Operationalizes [`aegis/README.md`](../../../aegis/README.md), [`aegis/verificat
 ## 1. Zero-Shared-Decoder & Offline Clean-Room Isolation
 
 1. **Disjoint ownership trees:**
-   - `aegis/reader-rust/` — `#![forbid(unsafe_code)]` Rust reader (authored by Model Family A).
-   - `aegis/reader-ref/` — Independent reference reader in a second language (authored by Model Family B).
+   - `aegis/reader-rust/` — `#![forbid(unsafe_code)]` Rust reader (target authoring family: Track A / Anthropic).
+   - `aegis/reader-ref/` — Independent reference reader in a second language (target authoring family: Track B / OpenAI).
    - `lean/aegis/` — G1-locked `*Spec.lean` obligations (`V1`–`V5` + `AuthorityFirewall`) and sharded `*Proofs.lean` modules.
+   - *Provenance note (`L008`):* The initial `AEGIS-01` (`#200`) decoded-accounting skeletons were scaffolded in one session to wire 3-way CI parity; downstream byte-level decoders (`#201` vs. `#202`, `#204`, `#206`) must be authored in separate isolated sessions by distinct model families before claiming two-implementer decoder independence.
 2. **Hard firewall (`scripts/test_aegis_isolation.py`):**
-   - `reader-rust` and `reader-ref` must **never** share application decoders, import from one another, or import consensus internals from `crates/`.
+   - `reader-rust` and `reader-ref` must **never** share application decoders, import from one another, spawn subprocesses, include `build.rs`, or import consensus internals from `crates/`.
    - Neither reader may import network clients (`TcpStream`, `reqwest`, `ureq`, `urllib.request`, `socket`), wallet secret/seed stores, or signing APIs.
 3. **Off-repo blind exam:** Never commit or hardcode the held-out 100-case Evaluator Manifest into git. All agent PRs validate against public synthetic fixtures in [`aegis/manifests/trial-manifest.json`](../../../aegis/manifests/trial-manifest.json) and [`vectors/aegis_vectors.json`](../../../vectors/aegis_vectors.json).
 

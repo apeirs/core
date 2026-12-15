@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,7 @@ FORBIDDEN_RUST_PATTERNS = [
     r"\bstd::net\b",
     r"\bTcpStream\b",
     r"\bUdpSocket\b",
+    r"\bCommand\b",
     r"\breqwest\b",
     r"\bureq\b",
     r"\bhyper\b",
@@ -26,6 +28,9 @@ FORBIDDEN_PY_PATTERNS = [
     r"\burllib\.request\b",
     r"\bhttp\.client\b",
     r"\bsocket\b",
+    r"\bsubprocess\b",
+    r"\bos\.system\b",
+    r"\bos\.popen\b",
     r"\brequests\b",
     r"\bhttpx\b",
     r"reader-rust",
@@ -47,17 +52,26 @@ class AegisCleanroomIsolationTests(unittest.TestCase):
         )
 
         vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(vectors["trial_decision_vectors"]), 14)
-        self.assertGreaterEqual(len(vectors["authority_firewall_vectors"]), 8)
+        self.assertGreaterEqual(len(vectors["trial_decision_vectors"]), 20)
+        self.assertGreaterEqual(len(vectors["authority_firewall_vectors"]), 9)
         self.assertGreaterEqual(len(vectors["bip68_recovery_vectors"]), 4)
 
     def test_reader_rust_is_offline_safe_and_isolated_from_consensus_crates(self) -> None:
         rust_dir = ROOT / "aegis" / "reader-rust"
-        cargo_toml = (rust_dir / "Cargo.toml").read_text(encoding="utf-8")
-        self.assertNotIn("../crates", cargo_toml)
-        self.assertNotIn("../../crates", cargo_toml)
+        self.assertFalse((rust_dir / "build.rs").exists(), "build.rs is forbidden in isolated aegis/reader-rust")
 
-        rs_files = sorted((rust_dir / "src").rglob("*.rs"))
+        cargo_raw = (rust_dir / "Cargo.toml").read_text(encoding="utf-8")
+        cargo_parsed = tomllib.loads(cargo_raw)
+        for dep_table in ("dependencies", "dev-dependencies", "build-dependencies"):
+            self.assertEqual(
+                cargo_parsed.get(dep_table, {}),
+                {},
+                f"aegis/reader-rust/Cargo.toml [{dep_table}] must remain empty unless explicitly reviewed",
+            )
+
+        rs_files = sorted(
+            p for p in rust_dir.rglob("*.rs") if "target" not in p.relative_to(rust_dir).parts
+        )
         self.assertTrue(rs_files)
         for path in rs_files:
             text = path.read_text(encoding="utf-8")
@@ -66,7 +80,7 @@ class AegisCleanroomIsolationTests(unittest.TestCase):
             for pat in FORBIDDEN_RUST_PATTERNS:
                 self.assertIsNone(
                     re.search(pat, text),
-                    f"Forbidden network or cross-workspace reference {pat!r} in {path}",
+                    f"Forbidden network, process, or cross-workspace reference {pat!r} in {path}",
                 )
 
     def test_reader_ref_is_offline_stdlib_and_zero_shared_code(self) -> None:
@@ -78,7 +92,7 @@ class AegisCleanroomIsolationTests(unittest.TestCase):
             for pat in FORBIDDEN_PY_PATTERNS:
                 self.assertIsNone(
                     re.search(pat, text),
-                    f"Forbidden network or cross-reader reference {pat!r} in {path}",
+                    f"Forbidden network, subprocess, or cross-reader reference {pat!r} in {path}",
                 )
 
 

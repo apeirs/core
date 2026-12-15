@@ -32,6 +32,10 @@ def noDup : List Nat → Bool
   | [] => true
   | x :: xs => !(xs.elem x) && noDup xs
 
+/-- Well-formedness of a decoded order record: duplicate-free inputs and change not exceeding verified inputs. -/
+def orderWellFormed (o : Order) : Bool :=
+  noDup (orderInputs o) && decide (o.matchedOwnerChange ≤ o.verifiedInputSum)
+
 /-- Declarative sublist relation preserving catalogue order. -/
 inductive IsSublist {α : Type} : List α → List α → Prop
   | nil : IsSublist [] []
