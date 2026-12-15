@@ -191,3 +191,14 @@ check_wire Receipt quot:report_iff std:match_bytes quot:reject_script
 check_wire Handoff std:plan_iff std:binding std:verified_change std:recipient_answer
 check_wire Vectors prop:Vectors.examples prop:Vectors.gaps none:Vectors.malformed
 check_wire Agreement std:agreement
+
+# Offline Trezor payloads. The optional host-library oracle runs separately.
+cp "$src/trezor/"*.lean .
+lean -DwarningAsError=true -o Oracle.olean Oracle.lean
+check_wire Bech std:Bech.roundtrip
+check_wire Protocol std:Link.freeze_iff std:Link.destination
+check_wire Session quot:Link.complete quot:Link.repeated std:Link.checked
+check_wire Transcripts std:Link.Fixtures.conformance prop:Link.Fixtures.positive \
+  std:Link.Fixtures.holds prop:Link.Fixtures.stops
+check_wire Unique std:Link.unique_bytes
+check_wire Prefix quot:Link.before_reply prop:Link.stopping
