@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 python3 "$src/verify.py"
 python3 "$src/test_gate.py"
+python3 "$src/test_guard.py"
 cd "$work"
 core=bitcoin-29.0-x86_64-linux-gnu.tar.gz
 obtain() {

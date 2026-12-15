@@ -13,6 +13,7 @@ from trezorlib._internal.emulator import CoreEmulator
 from mnemonic import Mnemonic
 from bech32 import encode, decode
 from verify import check, require
+from guard import Guard, authorize
 
 PIN = 'abe661791ad467b534c645e2d0508ee0b83c22012ce286cfdfb3005b8113e27a'
 BASE = [0x80000054, 0x80000001, 0x80000000]
@@ -69,6 +70,11 @@ def trial(rpc, client, session):
         inputs.append(m.TxInputType(address_n=BASE+[0,j],prev_hash=bytes.fromhex(tid),
                       prev_index=n,amount=amount,sequence=0xffffffff,script_type=WIT))
     require(sum(i.amount for i in inputs) == 200000, 'unexpected input total')
+    # Capture funding authority and account-derived scripts before composition.
+    require(index == 1, 'unexpected change index')
+    owned = tuple(bytes(spk(a)) for a in destinations)
+    retained = bytes(spk(change))
+    epoch = secrets.randbits(128)+1
     pay = m.TxOutputType(amount=50000, address=recipient)
     back = m.TxOutputType(amount=149000, address_n=BASE+[1,index],
                           script_type=m.OutputScriptType.PAYTOWITNESS)
@@ -76,17 +82,25 @@ def trial(rpc, client, session):
     secrets.SystemRandom().shuffle(outputs)
     proposal = CTransaction(vin, [CTxOut(o.amount,spk(a)) for o,a in outputs], nVersion=2)
     approved = proposal.serialize()
+    permit = authorize(epoch, approved, bytes.fromhex(prevhex), bytes.fromhex(tid),
+                       owned, retained)
     lookup = {bytes.fromhex(tid): btc.from_json(rpc('decoderawtransaction', prevhex))}
     tr = client.transport
     write, read = tr.write_chunk, tr.read_chunk
     packets = []
 
-    def send(data, **kw):
+    def forward(data):
         packets.append(('host', bytes(data).hex()))
-        return write(data, **kw)
+        return write(data)
+
+    guard = Guard(permit, forward)
+
+    def send(data):
+        guard.packet(epoch, True, data)
 
     def receive(*args, **kw):
         data = read(*args, **kw)
+        guard.packet(epoch, False, data)
         packets.append(('device', bytes(data).hex()))
         return data
 
@@ -94,7 +108,9 @@ def trial(rpc, client, session):
     try:
         _, signed = btc.sign_tx(session,'Regtest',inputs,[o for o,_ in outputs],
                                 prev_txes=lookup,version=2,serialize=True)
+        require(guard.finished, 'missing finish')
     finally:
+        guard.abort()
         tr.write_chunk, tr.read_chunk = write, read
     record = dict(account=account, funding=prevhex, funding_block=block, change_index=index,
                   approved=approved.hex(), packets=packets, signed=signed.hex())
