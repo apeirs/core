@@ -1,6 +1,6 @@
 # Aegis payment arithmetic pilot
 
-[Issue 219](https://github.com/post-quantum-reserve/core/issues/219) · Synthetic data only. No transaction parsing, device access, signatures or funds.
+[Issue 219](https://github.com/post-quantum-reserve/core/issues/219) · Synthetic data only. The original arithmetic proofs assume decoded numbers. The later modules use synthetic unsigned payloads. No device access, signatures or funds.
 
 For an input of 200,000 satoshis, a payment of 50,000 and retained change of 149,000, the result is a debit of 51,000 and a fee of 1,000. Both limits pass at equality. Changing the recipient while keeping the amounts identical gives the **same** arithmetic result. This pilot cannot approve a payment.
 
@@ -14,6 +14,12 @@ For an input of 200,000 satoshis, a payment of 50,000 and retained change of 149
 The machine proof assumes input, payment and retained change in X0, X1 and X2. Payment plus change must fit inside the input in natural numbers. X0 and X1 return debit and fee. The internal Rust leaf uses wrapping subtraction and must never be used as a validator. The proof builds an execution trace under these conditions. It does not prove a complete program correct.
 
 The [replay script](replay.sh) checks the Rust object symbol, length, executable section, absence of section relocations and exact little-endian bytes against the image declaration. This byte comparison is an external build check. The Lean kernel checks instruction decoding and transitions on the declared image. Review the specification, machine model, script, compiler output and test assumptions separately. The two proofs do not compose into a proof of the Rust caller.
+
+## Review checks
+
+- `Aegis.boundaries` fixes literal outcomes independently of the reference/implementation equivalence proof. It covers the example above, each limit failing alone, both failing and a total of 2^64 against the largest input. Changing both definitions to strict limits must fail this theorem.
+- `Aegis.belowImage` and `PaymentGuard.belowImages` check that all addresses below 4096 have zero model bytes and no permissions in all three images. The lower-bound check must precede natural-number subtraction. The first guard bytes are 8 and 9.
+- Replay clears inherited Lean search paths. For each named proof, [Audit.lean](Audit.lean) imports the compiled module in a separate Lean process, requires a theorem, and compares the exact set returned by `Lean.collectAxioms` against the specified set. Printed axiom lines are informational. The same named declarations are exported to leanchecker and con-ron. Review the declaration list, toolchain, checker and script as part of the trusted build. Axiom checks alone cannot establish that the statement captures the owner's intent.
 
 ## Rebuild in isolation
 
@@ -32,4 +38,4 @@ The script uses a temporary directory and verifies pinned archives. It leaves Co
 
 ## Compiled guard extension
 
-[Guard proof and coverage](guard/README.md) extends the experiment to all five input words, invalid totals and both caps on two compiler versions. This is a separate status-only routine. The original leaf and its valid-input precondition are unchanged. The same replay command now checks both experiments.
+[Guard proof and coverage](guard/README.md) extends the experiment to all five input words, invalid totals and both caps on two compiler versions. This is a separate status-only routine. The original leaf and its valid-input precondition are unchanged. The same replay also checks [recipient intent](intent/README.md), [unsigned bytes](wire/README.md) and the [offline Trezor payload model](trezor/README.md).

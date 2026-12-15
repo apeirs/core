@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Linux x86_64 with curl, sha256sum, tar, xz, zstd, Python 3, binutils and a C linker.
 set -euo pipefail
+unset LEAN_PATH LEAN_SRC_PATH
 export LC_ALL=C LEAN_NUM_THREADS=3
 [[ $(uname -sm) == 'Linux x86_64' ]]
 src=$(cd "$(dirname "$0")" && pwd)
@@ -66,13 +67,28 @@ if code != expected:
     sys.exit("Rust output differs from Lean image")
 print("Matched amounts:", code.hex())
 PYTHON
-lean -DwarningAsError=true "$src/Payment.lean" | tee model.log
-grep -Fx "'Aegis.exact' depends on axioms: [propext, Quot.sound]" model.log
+# Check compiled declarations in a separate process, then replay the proof exports.
+check_module() {
+  local module=$1 spec
+  local -a names=()
+  shift
+  lean -DwarningAsError=true -o "$module.olean" "$module.lean"
+  lean -DwarningAsError=true --run "$src/Audit.lean" "$module" "$@"
+  for spec in "$@"; do names+=("${spec#*:}"); done
+  leanexport "$module" -- "${names[@]}" > "$module.ndjson"
+  leanchecker --from-export "$module.ndjson"
+  con-ron --verified --jobs=2 "$module.ndjson"
+}
+
 cd "$work/arm64-semantics/Arm64"
 lake build Arm64
-lake env lean -DwarningAsError=true "$src/Amounts.lean" | tee machine.log
-grep -Fx "'Aegis.amounts' depends on axioms: [propext, Classical.choice, Quot.sound]" machine.log
-grep -Fx "'Aegis.runImage' depends on axioms: [propext, Classical.choice, Quot.sound]" machine.log
+(
+  cd "$work"
+  export LEAN_PATH="$PWD:$work/arm64-semantics/Arm64/.lake/build/lib/lean"
+  cp "$src/Payment.lean" "$src/Amounts.lean" .
+  check_module Payment quot:Aegis.exact none:Aegis.boundaries
+  check_module Amounts std:Aegis.amounts std:Aegis.runImage quot:Aegis.belowImage
+)
 if [[ ${AEGIS_PROOFLIB:-0} == 1 ]]; then
   cd ../ProofLib
   lake build ProofLib.VDec.V2
@@ -101,17 +117,10 @@ export PATH="$work/rust-$version/bin:$PATH"
 check_guard Upgrade
 
 export LEAN_PATH="$PWD:$work/arm64-semantics/Arm64/.lake/build/lib/lean"
-for module in Reference Guard Upgrade Witness; do
-  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
-done
-for pair in Guard:guarded Upgrade:Upgrade.guarded Witness:witnesses; do
-  module=${pair%:*}
-  name=PaymentGuard.${pair#*:}
-  grep -Fx "'$name' depends on axioms: [propext, Classical.choice, Quot.sound]" "$module.log"
-  leanexport "$module" -- "$name" > "$module.ndjson"
-  leanchecker --from-export "$module.ndjson"
-  con-ron --verified --jobs=2 "$module.ndjson"
-done
+lean -DwarningAsError=true -o Reference.olean Reference.lean
+check_module Guard std:PaymentGuard.guarded
+check_module Upgrade std:PaymentGuard.Upgrade.guarded
+check_module Witness std:PaymentGuard.witnesses quot:PaymentGuard.belowImages
 
 # Pin the exported arithmetic definition and its dependencies, separately from proof replay.
 expected=${AEGIS_STATUS_SHA256:-4f57e325aac5205bf86e7754fbf0cc0a26139eeb06564eb61aae5d353e21b1bc}
@@ -146,44 +155,18 @@ mkdir control
 
 # Reuse the checked guard modules in this fresh build directory.
 cp "$src/intent/"*.lean .
-check_intent() {
-  local module=$1 allowed=$2 name
-  shift 2
-  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
-  for name in "$@"; do
-    grep -Fx "'$name' depends on axioms: $allowed" "$module.log"
-  done
-  leanexport "$module" -- "$@" > "$module.ndjson"
-  leanchecker --from-export "$module.ndjson"
-  con-ron --verified --jobs=2 "$module.ndjson"
-}
-standard='[propext, Classical.choice, Quot.sound]'
-check_intent Intent "$standard" Aegis.Intent.match_iff Aegis.Intent.substitution \
-  Aegis.Intent.provenance Aegis.Intent.partial_info Aegis.Intent.intent_required
-check_intent Bridge "$standard" Aegis.Intent.bridge Aegis.Intent.separation Aegis.Intent.no_change
-check_intent Cases '[propext]' Aegis.Intent.controls
+check_module Intent std:Aegis.Intent.match_iff std:Aegis.Intent.substitution \
+  std:Aegis.Intent.provenance std:Aegis.Intent.partial_info std:Aegis.Intent.intent_required
+check_module Bridge std:Aegis.Intent.bridge std:Aegis.Intent.separation std:Aegis.Intent.no_change
+check_module Cases prop:Aegis.Intent.controls
 
 cp "$src/wire/"*.lean .
 check_wire() {
-  local module=$1 name allowed spec
-  local -a names=()
+  local module=$1 spec
+  local -a specs=()
   shift
-  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
-  for spec in "$@"; do
-    name="Aegis.Wire.${spec#*:}"
-    names+=("$name")
-    case ${spec%%:*} in
-      std) allowed="depends on axioms: $standard" ;;
-      quot) allowed='depends on axioms: [propext, Quot.sound]' ;;
-      prop) allowed='depends on axioms: [propext]' ;;
-      none) allowed='does not depend on any axioms' ;;
-      *) return 1 ;;
-    esac
-    grep -Fx "'$name' $allowed" "$module.log"
-  done
-  leanexport "$module" -- "${names[@]}" > "$module.ndjson"
-  leanchecker --from-export "$module.ndjson"
-  con-ron --verified --jobs=2 "$module.ndjson"
+  for spec in "$@"; do specs+=("${spec%%:*}:Aegis.Wire.${spec#*:}"); done
+  check_module "$module" "${specs[@]}"
 }
 check_wire Wire quot:exact_bytes quot:canonical quot:layout std:no_suffix std:no_truncation \
   quot:positions std:second_positions quot:script_bytes

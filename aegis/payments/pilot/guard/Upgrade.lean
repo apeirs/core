@@ -7,7 +7,7 @@ set_option maxHeartbeats 4000000
 
 -- Rust 1.91 selected conditional moves instead of conditional branches.
 def image : List (BitVec 8) := [9, 0, 2, 203, 72, 0, 128, 82, 42, 1, 1, 203, 63, 1, 4, 235, 8, 129, 159, 154, 95, 1, 3, 235, 138, 0, 128, 82, 8, 149, 136, 154, 63, 1, 1, 235, 137, 0, 128, 82, 72, 49, 136, 154, 31, 0, 2, 235, 32, 49, 136, 154, 192, 3, 95, 214]
-def code : Mem Unit := Mem.ofFn (fun a => image[a.toNat - 4096]?.getD 0)
+def code : Mem Unit := Mem.ofFn (fun a => if 4096 ≤ a.toNat then image[a.toNat - 4096]?.getD 0 else 0)
   (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4152 then some Perm.rx else none)
 
 def start (i p c f d : W) : State := { PaymentGuard.start i p c f d with mem := code }

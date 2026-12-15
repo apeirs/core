@@ -43,7 +43,7 @@ theorem lowerSame (x y : W) :
 
 def image : List (BitVec 8) := [8, 0, 2, 235, 98, 0, 0, 84, 128, 0, 128, 82, 192, 3, 95, 214, 9, 1, 1, 235, 98, 0, 0, 84, 128, 0, 128, 82, 192, 3, 95, 214, 31, 1, 4, 235, 232, 151, 159, 26, 63, 1, 3, 235, 233, 151, 159, 26, 32, 5, 8, 170, 192, 3, 95, 214]
 
-def code : Mem Unit := Mem.ofFn (fun a => image[a.toNat - 4096]?.getD 0)
+def code : Mem Unit := Mem.ofFn (fun a => if 4096 ≤ a.toNat then image[a.toNat - 4096]?.getD 0 else 0)
   (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4152 then some Perm.rx else none)
 
 def start (i p c f d : W) : State :=

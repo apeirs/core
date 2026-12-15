@@ -31,4 +31,11 @@ theorem witnesses (prog : CpuProgram) :
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> apply both <;> decide +kernel
 
 #print axioms witnesses
+
+theorem belowImages (a : W) (low : a.toNat < 4096) :
+    code.read8 a = 0 ∧ code.perm a = none ∧
+    Upgrade.code.read8 a = 0 ∧ Upgrade.code.perm a = none := by
+  simp [code, Upgrade.code, Mem.read8, Mem.perm, Mem.ofFn, Nat.not_le.mpr low]
+
+#print axioms belowImages
 end PaymentGuard
