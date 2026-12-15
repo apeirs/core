@@ -16,7 +16,8 @@ inductive PayloadClassification where
   deriving Repr, DecidableEq
 
 /-- Operational `Guard` firewall policy check requiring height-bounded transfer semantics,
-    verified multi-client snapshot quorum (`Pillar 4`), and cross-chain supply conservation (`totalMinted <= lockedBacking`). -/
+    verified multi-client snapshot quorum (`minRequiredClients >= 2`, `Pillar 4`), and cross-chain
+    supply conservation (`totalMinted <= lockedBacking`). -/
 def evaluateAuthorityFirewall
     (currentHeight : Nat)
     (verifiedClientCount minRequiredClients : Nat)
@@ -34,20 +35,21 @@ def evaluateAuthorityFirewall
     | PayloadClassification.boundedValueTransfer maxHeight =>
       if decide (maxHeight < currentHeight) then
         Verdict.reject
-      else if decide (verifiedClientCount < minRequiredClients) || decide (minRequiredClients == 0) then
+      else if decide (verifiedClientCount < minRequiredClients) || decide (minRequiredClients < 2) then
         Verdict.unknown
       else
         Verdict.matchOk
 
 /-- Locked Maxima Firewall Statement: `evaluateAuthorityFirewall` returns `MATCH` if and only if
-    supply conservation holds (`totalMintedSupply <= lockedBackingSupply`), at least `minRequiredClients >= 1`
-    independent clients verified the snapshot, and the payload is a non-expired `boundedValueTransfer`. -/
+    supply conservation holds (`totalMintedSupply <= lockedBackingSupply`), at least `minRequiredClients >= 2`
+    independent clients verified the snapshot (`trial-manifest.json`), and the payload is a non-expired
+    `boundedValueTransfer`. -/
 def AuthorityFirewallSoundnessStmt : Prop :=
   ∀ (currentHeight verifiedClientCount minRequiredClients totalMinted lockedBacking : Nat)
     (payload : PayloadClassification),
     evaluateAuthorityFirewall currentHeight verifiedClientCount minRequiredClients totalMinted lockedBacking payload = Verdict.matchOk ↔
     (totalMinted ≤ lockedBacking ∧
-     1 ≤ minRequiredClients ∧
+     2 ≤ minRequiredClients ∧
      minRequiredClients ≤ verifiedClientCount ∧
      ∃ maxHeight, payload = PayloadClassification.boundedValueTransfer maxHeight ∧ currentHeight ≤ maxHeight)
 

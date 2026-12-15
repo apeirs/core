@@ -117,14 +117,31 @@ pub fn bip68_next_block_eligible(confirm_height: u64, delay_blocks: u64, tip_hei
     Some(required <= next_block)
 }
 
-pub fn evaluate_proposal(pol: &Policy, ctx: &EvalContext) -> DecisionReport {
-    let mut combined = Vec::with_capacity(1 + ctx.live_orders.len());
-    combined.push(ctx.candidate.clone());
-    combined.extend(ctx.live_orders.iter().cloned());
+fn dedup_capped_and_check_conflicts(orders: &[Order]) -> (Vec<Order>, bool) {
+    let mut dedup: Vec<Order> = Vec::with_capacity(orders.len().min(16));
+    for o in orders {
+        if dedup.contains(o) {
+            continue;
+        }
+        if dedup.iter().any(|existing| existing.order_id == o.order_id) {
+            return (Vec::new(), false);
+        }
+        if dedup.len() >= 16 {
+            return (Vec::new(), false);
+        }
+        dedup.push(o.clone());
+    }
+    (dedup, true)
+}
 
-    if combined.len() > 16 && ctx.within_order_cap {
+pub fn evaluate_proposal(pol: &Policy, ctx: &EvalContext) -> DecisionReport {
+    let mut raw = Vec::with_capacity(1 + ctx.live_orders.len());
+    raw.push(ctx.candidate.clone());
+    raw.extend(ctx.live_orders.iter().cloned());
+
+    if raw.iter().any(|o| o.inputs.is_empty() || o.debit().is_none()) {
         return DecisionReport {
-            verdict: Verdict::Unknown,
+            verdict: Verdict::Reject,
             before: 0,
             if_authorized: 0,
             further_if_confirmed: 0,
@@ -132,63 +149,49 @@ pub fn evaluate_proposal(pol: &Policy, ctx: &EvalContext) -> DecisionReport {
         };
     }
 
-    let Some(max_live) = max_pending_checked(&[], &ctx.live_orders) else {
-        return DecisionReport {
-            verdict: Verdict::Reject,
-            before: 0,
-            if_authorized: 0,
-            further_if_confirmed: 0,
-            minimum_retained: 0,
-        };
-    };
-    let Some(max_comb) = max_pending_checked(&[], &combined) else {
-        return DecisionReport {
-            verdict: Verdict::Reject,
-            before: 0,
-            if_authorized: 0,
-            further_if_confirmed: 0,
-            minimum_retained: 0,
-        };
-    };
-    let Some(further) = max_pending_checked(&ctx.candidate.inputs, &ctx.live_orders) else {
-        return DecisionReport {
-            verdict: Verdict::Reject,
-            before: 0,
-            if_authorized: 0,
-            further_if_confirmed: 0,
-            minimum_retained: 0,
-        };
-    };
-
-    let Some(before) = ctx.settled_paid.checked_add(max_live) else {
-        return DecisionReport {
-            verdict: Verdict::Unknown,
-            before: 0,
-            if_authorized: 0,
-            further_if_confirmed: 0,
-            minimum_retained: 0,
-        };
-    };
-    let Some(if_authorized) = ctx.settled_paid.checked_add(max_comb) else {
-        return DecisionReport {
-            verdict: Verdict::Unknown,
-            before,
-            if_authorized: 0,
-            further_if_confirmed: further,
-            minimum_retained: 0,
-        };
-    };
-    let minimum_retained = ctx.snapshot_balance.saturating_sub(max_comb);
-
     let cand_inputs_clean = !ctx.candidate.inputs.is_empty() && has_no_duplicates(&ctx.candidate.inputs);
     let fee_violation = ctx.fee_known && ctx.fee_sats > pol.fee_cap;
-    let protected_violation = combined.iter().any(|o| {
+    let protected_violation = raw.iter().any(|o| {
         o.inputs.iter().any(|inp| pol.protected_outpoints.contains(inp))
     });
-    let known_budget_violation = if_authorized > pol.budget;
-    let known_floor_violation = match pol.reserve_floor.checked_add(max_comb) {
+
+    let (dedup_comb, can_search) = dedup_capped_and_check_conflicts(&raw);
+    let (dedup_live, _) = if can_search {
+        dedup_capped_and_check_conflicts(&ctx.live_orders)
+    } else {
+        (Vec::new(), false)
+    };
+
+    let mut overflow = false;
+    let (before, if_authorized, further, max_comb, minimum_retained) = if can_search {
+        match (
+            max_pending_checked(&[], &dedup_live),
+            max_pending_checked(&[], &dedup_comb),
+            max_pending_checked(&ctx.candidate.inputs, &dedup_live),
+        ) {
+            (Some(max_live), Some(mc), Some(fur)) => {
+                match (ctx.settled_paid.checked_add(max_live), ctx.settled_paid.checked_add(mc)) {
+                    (Some(bef), Some(ifa)) => (bef, ifa, fur, mc, ctx.snapshot_balance.saturating_sub(mc)),
+                    _ => {
+                        overflow = true;
+                        (0, 0, 0, 0, 0)
+                    }
+                }
+            }
+            _ => {
+                overflow = true;
+                (0, 0, 0, 0, 0)
+            }
+        }
+    } else {
+        (0, 0, 0, 0, 0)
+    };
+
+    let search_ok = can_search && !overflow;
+    let known_budget_violation = search_ok && if_authorized > pol.budget;
+    let known_floor_violation = search_ok && match pol.reserve_floor.checked_add(max_comb) {
         Some(req) => ctx.prevout_verified && ctx.snapshot_balance < req,
-        None => true,
+        None => ctx.prevout_verified,
     };
 
     let verdict = if !ctx.minimal_encoding
@@ -208,6 +211,7 @@ pub fn evaluate_proposal(pol: &Policy, ctx: &EvalContext) -> DecisionReport {
         || !ctx.change_control_known
         || !ctx.inventory_complete
         || !ctx.within_order_cap
+        || !search_ok
     {
         Verdict::Unknown
     } else {
@@ -243,7 +247,7 @@ pub fn evaluate_authority_firewall(
         PayloadTag::BoundedValueTransfer { max_spend_height } => {
             if max_spend_height < current_height {
                 Verdict::Reject
-            } else if verified_clients < min_required_clients || min_required_clients == 0 {
+            } else if verified_clients < min_required_clients || min_required_clients < 2 {
                 Verdict::Unknown
             } else {
                 Verdict::Match
@@ -382,5 +386,68 @@ mod tests {
             ),
             Verdict::Match
         );
+    }
+
+    #[test]
+    fn firewall_enforces_minimum_two_independent_clients_even_when_configured_to_one() {
+        assert_eq!(
+            evaluate_authority_firewall(
+                100, 1, 1, 1000, 1000,
+                PayloadTag::BoundedValueTransfer { max_spend_height: 200 }
+            ),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn oversized_inventory_short_circuits_without_exponential_search_even_when_cap_flag_is_false() {
+        let (pol, mut ctx) = base_ctx();
+        ctx.within_order_cap = false;
+        ctx.live_orders = (0..22)
+            .map(|idx| Order {
+                order_id: 100 + idx,
+                inputs: vec![100 + idx],
+                verified_input_sum: 1_000,
+                matched_owner_change: 0,
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let rep = evaluate_proposal(&pol, &ctx);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(50),
+            "23-order oversized inventory bypassed 16-order guard: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(rep.verdict, Verdict::Unknown);
+        assert_eq!(rep.before, 0);
+        assert_eq!(rep.if_authorized, 0);
+
+        // Definite single-order policy violation still takes precedence over >16 cap
+        ctx.change_script_matches = false;
+        assert_eq!(evaluate_proposal(&pol, &ctx).verdict, Verdict::Reject);
+    }
+
+    #[test]
+    fn conflicting_order_ids_return_unknown_while_identical_duplicates_deduplicate() {
+        let (pol, mut conflict_ctx) = base_ctx();
+        // Same order_id (10) as candidate P, different matched_owner_change (20_000 vs 29_000)
+        conflict_ctx.live_orders[0].order_id = conflict_ctx.candidate.order_id;
+        assert_eq!(evaluate_proposal(&pol, &conflict_ctx).verdict, Verdict::Unknown);
+
+        // Definite violation still takes precedence over order_id conflict
+        let mut conflict_reject = conflict_ctx.clone();
+        conflict_reject.fee_sats = 1_001;
+        assert_eq!(evaluate_proposal(&pol, &conflict_reject).verdict, Verdict::Reject);
+
+        // Identical duplicate copies of O (order_id 12) deduplicate cleanly and preserve MATCH
+        let (_, mut dup_ctx) = base_ctx();
+        let copy_o = dup_ctx.live_orders[0].clone();
+        for _ in 0..20 {
+            dup_ctx.live_orders.push(copy_o.clone());
+        }
+        let rep_dup = evaluate_proposal(&pol, &dup_ctx);
+        assert_eq!(rep_dup.verdict, Verdict::Match);
+        assert_eq!(rep_dup.before, 40_000);
+        assert_eq!(rep_dup.if_authorized, 40_000);
     }
 }

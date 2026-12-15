@@ -23,6 +23,9 @@ def baseCtx : EvalContext := {
   snapshotBalance := 1000000, settledPaid := 0, candidate := candP, liveOrders := [orderOB]
 }
 
+def oversizedLive16 : List Order :=
+  (List.range 16).map (fun i => ⟨100 + i, 100 + i, [], 1000, 0⟩)
+
 def trialCases : List (String × Policy × EvalContext) := [
   ("case_A_disjoint_breach", polDefault, { baseCtx with liveOrders := [orderOA] }),
   ("case_B_competing_match", polDefault, baseCtx),
@@ -38,7 +41,10 @@ def trialCases : List (String × Policy × EvalContext) := [
   ("case_L_protected_reserve_R", polDefault, { baseCtx with liveOrders := [], candidate := ⟨10, 0, [], 900000, 869000⟩ }),
   ("case_M_settled_prior_order", polDefault, { baseCtx with liveOrders := [], settledPaid := 40000, snapshotBalance := 960000 }),
   ("case_N_former_agent_change", polDefault, { baseCtx with liveOrders := [⟨12, 2, [], 60000, 0⟩] }),
-  ("case_N_unknown_change_control", polDefault, { baseCtx with changeControlKnown := false })
+  ("case_N_unknown_change_control", polDefault, { baseCtx with changeControlKnown := false }),
+  ("case_O_conflicting_order_id", polDefault, { baseCtx with liveOrders := [⟨10, 2, [], 60000, 20000⟩] }),
+  ("case_P_identical_duplicate_copies", polDefault, { baseCtx with liveOrders := [orderOB, orderOB, orderOB] }),
+  ("case_Q_oversized_17_orders_cap_false", polDefault, { baseCtx with withinOrderCap := false, liveOrders := oversizedLive16 })
 ]
 
 def orderToJson (o : Order) : String :=
@@ -48,10 +54,7 @@ def orderToJson (o : Order) : String :=
 def caseToJson (entry : String × Policy × EvalContext) : String :=
   let (label, pol, ctx) := entry
   let v := decideProposal pol ctx
-  let beforeVal := beforeExposure ctx.settledPaid ctx.liveOrders
-  let ifAuthVal := ifAuthorizedExposure ctx.settledPaid ctx.candidate ctx.liveOrders
-  let furtherVal := furtherIfConfirmed ctx.candidate ctx.liveOrders
-  let minRetVal := minRetained ctx.snapshotBalance ctx.candidate ctx.liveOrders
+  let (beforeVal, ifAuthVal, furtherVal, minRetVal) := reportAmounts ctx
   let liveJson := String.intercalate ", " (ctx.liveOrders.map orderToJson)
   let protJson := String.intercalate ", " (pol.protectedOutpoints.map toString)
   s!"    \{\"label\": \"{label}\", \"budget\": {pol.budget}, \"reserve_floor\": {pol.reserveFloor}, \"fee_cap\": {pol.feeCap}, \"protected_outpoints\": [{protJson}], \"in_profile\": {boolStr ctx.inProfile}, \"minimal_encoding\": {boolStr ctx.minimalEncoding}, \"prevout_verified\": {boolStr ctx.prevoutVerified}, \"prevout_consistent\": {boolStr ctx.prevoutConsistent}, \"recipient_matches\": {boolStr ctx.recipientMatches}, \"change_script_matches\": {boolStr ctx.changeScriptMatches}, \"change_control_known\": {boolStr ctx.changeControlKnown}, \"fee_known\": {boolStr ctx.feeKnown}, \"fee_sats\": {ctx.feeSats}, \"inventory_complete\": {boolStr ctx.inventoryComplete}, \"within_order_cap\": {boolStr ctx.withinOrderCap}, \"snapshot_balance\": {ctx.snapshotBalance}, \"settled_paid\": {ctx.settledPaid}, \"candidate\": {orderToJson ctx.candidate}, \"live_orders\": [{liveJson}], \"before\": {beforeVal}, \"if_authorized\": {ifAuthVal}, \"further_if_confirmed\": {furtherVal}, \"minimum_retained\": {minRetVal}, \"verdict\": \"{verdictStr v}\"}"
@@ -63,6 +66,7 @@ def firewallSamples : List (String × Nat × Nat × Nat × Nat × Nat × String 
   ("gnosis_pay_reverting_erc1271", 100, 2, 2, 1000, 1000, "REVERTING_ERC1271", PayloadClassification.revertingErc1271Staticcall),
   ("liquid_apechain_unbacked_mint", 100, 2, 2, 4000, 1000, "BOUNDED_TRANSFER:200", PayloadClassification.boundedValueTransfer 200),
   ("kelp_single_client_snapshot", 100, 1, 2, 1000, 1000, "BOUNDED_TRANSFER:200", PayloadClassification.boundedValueTransfer 200),
+  ("single_client_configured_min_one", 100, 1, 1, 1000, 1000, "BOUNDED_TRANSFER:200", PayloadClassification.boundedValueTransfer 200),
   ("expired_offchain_grant", 201, 2, 2, 1000, 1000, "BOUNDED_TRANSFER:200", PayloadClassification.boundedValueTransfer 200),
   ("valid_maxima_bounded_transfer", 100, 2, 2, 1000, 1000, "BOUNDED_TRANSFER:200", PayloadClassification.boundedValueTransfer 200)
 ]

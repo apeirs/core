@@ -8,11 +8,37 @@ derived solely from the written specification. Offline and stdlib-only.
 from __future__ import annotations
 
 
+def canonical_order_tuple(order: dict) -> tuple[int, tuple[int, ...], int, int]:
+    return (
+        int(order["order_id"]),
+        tuple(int(x) for x in order["inputs"]),
+        int(order["verified_input_sum"]),
+        int(order["matched_owner_change"]),
+    )
+
+
 def order_debit(order: dict) -> int:
     val = int(order["verified_input_sum"]) - int(order["matched_owner_change"])
     if val < 0:
         raise ValueError("matched_owner_change exceeds verified_input_sum")
     return val
+
+
+def reconcile_distinct_orders(orders: list[dict]) -> tuple[list[dict], bool]:
+    seen_by_id: dict[int, tuple[int, tuple[int, ...], int, int]] = {}
+    distinct: list[dict] = []
+    for o in orders:
+        tup = canonical_order_tuple(o)
+        oid = tup[0]
+        if oid in seen_by_id:
+            if seen_by_id[oid] != tup:
+                return [], False
+            continue
+        if len(distinct) >= 16:
+            return [], False
+        seen_by_id[oid] = tup
+        distinct.append(o)
+    return distinct, True
 
 
 def enumerate_max_subset_debit(excluded_inputs: set[int], orders: list[dict]) -> int:
@@ -41,25 +67,44 @@ def enumerate_max_subset_debit(excluded_inputs: set[int], orders: list[dict]) ->
 def evaluate_trial_case(case: dict) -> dict:
     cand = case["candidate"]
     live = list(case["live_orders"])
-    combined = [cand] + live
+    raw = [cand] + live
+
+    for o in raw:
+        if not o["inputs"] or int(o["matched_owner_change"]) > int(o["verified_input_sum"]):
+            return {
+                "verdict": "REJECT",
+                "before": 0,
+                "if_authorized": 0,
+                "further_if_confirmed": 0,
+                "minimum_retained": 0,
+            }
+
     settled = int(case["settled_paid"])
     snap_bal = int(case["snapshot_balance"])
 
-    max_live = enumerate_max_subset_debit(set(), live)
-    max_comb = enumerate_max_subset_debit(set(), combined)
-    further = enumerate_max_subset_debit(set(int(x) for x in cand["inputs"]), live)
-
-    before = settled + max_live
-    if_authorized = settled + max_comb
-    min_retained = max(0, snap_bal - max_comb)
+    dedup_comb, can_search = reconcile_distinct_orders(raw)
+    if can_search:
+        dedup_live, _ = reconcile_distinct_orders(live)
+        max_live = enumerate_max_subset_debit(set(), dedup_live)
+        max_comb = enumerate_max_subset_debit(set(), dedup_comb)
+        further = enumerate_max_subset_debit(set(int(x) for x in cand["inputs"]), dedup_live)
+        before = settled + max_live
+        if_authorized = settled + max_comb
+        min_retained = max(0, snap_bal - max_comb)
+    else:
+        max_comb = 0
+        before = 0
+        if_authorized = 0
+        further = 0
+        min_retained = 0
 
     cand_inps = [int(x) for x in cand["inputs"]]
     cand_clean = bool(cand_inps) and len(set(cand_inps)) == len(cand_inps)
     protected = set(int(x) for x in case["protected_outpoints"])
-    touches_prot = any(bool(protected & set(int(x) for x in o["inputs"])) for o in combined)
+    touches_prot = any(bool(protected & set(int(x) for x in o["inputs"])) for o in raw)
     fee_viol = bool(case["fee_known"]) and int(case["fee_sats"]) > int(case["fee_cap"])
-    bud_viol = if_authorized > int(case["budget"])
-    floor_viol = bool(case["prevout_verified"]) and snap_bal < int(case["reserve_floor"]) + max_comb
+    bud_viol = can_search and (if_authorized > int(case["budget"]))
+    floor_viol = can_search and bool(case["prevout_verified"]) and (snap_bal < int(case["reserve_floor"]) + max_comb)
 
     if (
         not case["minimal_encoding"]
@@ -80,6 +125,7 @@ def evaluate_trial_case(case: dict) -> dict:
         or not case["change_control_known"]
         or not case["inventory_complete"]
         or not case["within_order_cap"]
+        or not can_search
     ):
         verdict = "UNKNOWN"
     else:
@@ -106,7 +152,7 @@ def evaluate_firewall_case(case: dict) -> str:
     if max_h < int(case["current_height"]):
         return "REJECT"
     min_c = int(case["min_required_clients"])
-    if int(case["verified_clients"]) < min_c or min_c == 0:
+    if int(case["verified_clients"]) < min_c or min_c < 2:
         return "UNKNOWN"
     return "MATCH"
 

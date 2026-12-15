@@ -24,21 +24,17 @@ theorem authority_firewall_soundness : AuthorityFirewallSoundnessStmt := by
         · simp only [decide_eq_false hExp, Bool.false_eq_true, ite_false] at hMatch
           by_cases hCl : clients < minClients
           · simp [decide_eq_true hCl] at hMatch
-          · by_cases hZero : minClients = 0
-            · subst hZero
-              simp at hMatch
-            · exact ⟨hBackLe, Nat.pos_of_ne_zero hZero, Nat.le_of_not_lt hCl, ⟨maxH, rfl, Nat.le_of_not_lt hExp⟩⟩
-  · rintro ⟨hBackLe, hMinPos, hClientsGe, ⟨maxH, rfl, hNotExp⟩⟩
+          · by_cases hMin2 : minClients < 2
+            · simp [decide_eq_true hMin2] at hMatch
+            · exact ⟨hBackLe, Nat.le_of_not_lt hMin2, Nat.le_of_not_lt hCl, ⟨maxH, rfl, Nat.le_of_not_lt hExp⟩⟩
+  · rintro ⟨hBackLe, hMinGe2, hClientsGe, ⟨maxH, rfl, hNotExp⟩⟩
     have hNotBack : ¬(backed < minted) := Nat.not_lt.mpr hBackLe
     have hNotMaxLt : ¬(maxH < curH) := Nat.not_lt.mpr hNotExp
     have hNotClLt : ¬(clients < minClients) := Nat.not_lt.mpr hClientsGe
-    have hMinNe : ¬((minClients == 0) = true) := by
-      cases minClients with
-      | zero => omega
-      | succ _ => simp
-    simp [decide_eq_false hNotBack, decide_eq_false hNotMaxLt, decide_eq_false hNotClLt, hMinNe]
+    have hNotMin2 : ¬(minClients < 2) := Nat.not_lt.mpr hMinGe2
+    simp [decide_eq_false hNotBack, decide_eq_false hNotMaxLt, decide_eq_false hNotClLt, decide_eq_false hNotMin2]
 
-/-- Concrete 2025-2026 exploit-class firewall controls. -/
+/-- Concrete 2025-2026 exploit-class firewall controls (including configured-min-1 refusal). -/
 theorem authority_firewall_exploit_controls :
     evaluateAuthorityFirewall 100 2 2 1000 1000 PayloadClassification.eip7702Delegation0x05 = Verdict.reject ∧
     evaluateAuthorityFirewall 100 2 2 1000 1000 PayloadClassification.delegatecallStorageWrite = Verdict.reject ∧
@@ -46,6 +42,7 @@ theorem authority_firewall_exploit_controls :
     evaluateAuthorityFirewall 100 2 2 1000 1000 PayloadClassification.revertingErc1271Staticcall = Verdict.reject ∧
     evaluateAuthorityFirewall 100 2 2 4000 1000 (PayloadClassification.boundedValueTransfer 200) = Verdict.reject ∧
     evaluateAuthorityFirewall 100 1 2 1000 1000 (PayloadClassification.boundedValueTransfer 200) = Verdict.unknown ∧
+    evaluateAuthorityFirewall 100 1 1 1000 1000 (PayloadClassification.boundedValueTransfer 200) = Verdict.unknown ∧
     evaluateAuthorityFirewall 201 2 2 1000 1000 (PayloadClassification.boundedValueTransfer 200) = Verdict.reject ∧
     evaluateAuthorityFirewall 100 2 2 1000 1000 (PayloadClassification.boundedValueTransfer 200) = Verdict.matchOk := by
   decide
