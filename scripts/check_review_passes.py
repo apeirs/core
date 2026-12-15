@@ -34,8 +34,8 @@ CATEGORY_GLOBS = [
     "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
-    "scripts/lesson_id.py", "scripts/check_review_passes.py", "rfcs/*", "*Spec.lean",
-    "lean/*/Axiom*.lean",
+    "scripts/lesson_id.py", "scripts/check_review_passes.py", "rfcs/*", "aegis/manifests/*",
+    "*Spec.lean", "lean/*/Axiom*.lean",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 
@@ -46,6 +46,8 @@ G1_GLOBS = [
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
+    "lean/aegis/Aegis/*Spec.lean",
+    "aegis/manifests/*",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode

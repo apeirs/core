@@ -1,9 +1,11 @@
 # Rust build artifacts
 /target/
+/aegis/reader-rust/target/
 
 # Lean 4 / Lake build artifacts
 **/.lake/
 **/build/
+**/lake-manifest.json
 
 # OS / Editor files
 .DS_Store

@@ -214,3 +214,83 @@ packages:
         scope: field
         vector_samples: [field_op_vectors]
         status: verified
+  - name: aegis
+    path: lean/aegis
+    mapped_rust_crate: aegis/reader-rust
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/aegis_vectors.json
+    sparse_checkout_paths:
+      - lean/aegis
+    locked_spec_files:
+      - lean/aegis/Aegis/V1AccountingSpec.lean
+      - lean/aegis/Aegis/V2DecisionSpec.lean
+      - lean/aegis/Aegis/V4IsolationSpec.lean
+      - lean/aegis/Aegis/AuthorityFirewallSpec.lean
+    editable_proof_files:
+      - lean/aegis/Aegis/V1AccountingProofs.lean
+      - lean/aegis/Aegis/V2DecisionProofs.lean
+      - lean/aegis/Aegis/V4IsolationProofs.lean
+      - lean/aegis/Aegis/AuthorityFirewallProofs.lean
+    scopes:
+      v1_v2_finite_accounting: "Off-consensus Aegis reader model. Exact subset maxima and fail-closed tri-state decision over decoded order records. No raw PSBT parser or key-completeness proof yet."
+      v4_isolated_reserve: "Inductive opening-value reserve preservation under isolated operating funding across spends, handovers, and block advances."
+      maxima_authority_firewall: "Typed standing-authority and supply-conservation firewall rejecting EIP-7702 0x05, delegatecall writes, unbounded durable nonces, reverting ERC-1271, and unbacked mints."
+    theorems:
+      - id: aegis_v1_max_pending_exact
+        symbol: Aegis.v1_max_pending_exact
+        statement_def: Aegis.V1MaxPendingExactStmt
+        scope: v1_v2_finite_accounting
+        vector_samples: [trial_decision_vectors]
+        status: verified
+      - id: aegis_v1_trial_accounting_controls
+        symbol: Aegis.v1_trial_accounting_controls
+        source: lean/aegis/Aegis/V1AccountingProofs.lean
+        spec_locked: false
+        scope: v1_v2_finite_accounting
+        vector_samples: [trial_decision_vectors]
+        status: verified
+      - id: aegis_v2_match_soundness
+        symbol: Aegis.v2_match_soundness
+        statement_def: Aegis.V2MatchSoundnessStmt
+        scope: v1_v2_finite_accounting
+        vector_samples: [trial_decision_vectors]
+        status: verified
+      - id: aegis_v2_violation_precedence
+        symbol: Aegis.v2_violation_precedence
+        statement_def: Aegis.V2ViolationPrecedenceStmt
+        scope: v1_v2_finite_accounting
+        vector_samples: [trial_decision_vectors]
+        status: verified
+      - id: aegis_v2_trial_decision_controls
+        symbol: Aegis.v2_trial_decision_controls
+        source: lean/aegis/Aegis/V2DecisionProofs.lean
+        spec_locked: false
+        scope: v1_v2_finite_accounting
+        vector_samples: [trial_decision_vectors, bip68_recovery_vectors]
+        status: verified
+      - id: aegis_v4_reserve_isolation
+        symbol: Aegis.v4_reserve_isolation
+        statement_def: Aegis.V4ReserveIsolationStmt
+        scope: v4_isolated_reserve
+        vector_samples: []
+        status: verified
+      - id: aegis_v4_reachable_handover_witness
+        symbol: Aegis.v4_reachable_handover_witness
+        source: lean/aegis/Aegis/V4IsolationProofs.lean
+        spec_locked: false
+        scope: v4_isolated_reserve
+        vector_samples: []
+        status: verified
+      - id: aegis_authority_firewall_soundness
+        symbol: Aegis.authority_firewall_soundness
+        statement_def: Aegis.AuthorityFirewallSoundnessStmt
+        scope: maxima_authority_firewall
+        vector_samples: [authority_firewall_vectors]
+        status: verified
+      - id: aegis_authority_firewall_exploit_controls
+        symbol: Aegis.authority_firewall_exploit_controls
+        source: lean/aegis/Aegis/AuthorityFirewallProofs.lean
+        spec_locked: false
+        scope: maxima_authority_firewall
+        vector_samples: [authority_firewall_vectors]
+        status: verified

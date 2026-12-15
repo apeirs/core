@@ -66,6 +66,19 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
+    def test_aegis_spec_and_manifests_require_g1_maintainer_review(self) -> None:
+        cases = (
+            ("lean/aegis/Aegis/V1AccountingSpec.lean", True, True),
+            ("lean/aegis/Aegis/V1AccountingProofs.lean", False, False),
+            ("aegis/manifests/trial-manifest.json", True, True),
+            ("aegis/reader-rust/src/lib.rs", False, False),
+        )
+        for path, locked, in_cat in cases:
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+                self.assertEqual(result["in_category"], in_cat)
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]

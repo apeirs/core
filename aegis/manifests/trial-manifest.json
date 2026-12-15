@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0.0",
+  "manifest_id": "aegis-2027-sprint-v0.1-maxima",
+  "status": "frozen-public-trial-baseline",
+  "held_out_evaluator_manifest": "OFF_REPO_MAINTAINER_ONLY",
+  "bounds": {
+    "max_live_orders": 16,
+    "max_subset_enumerations": 65536,
+    "max_psbt_bytes": 65536,
+    "bip68_block_mask_max": 65535
+  },
+  "bitcoin_profile_v0_1": {
+    "network": "regtest",
+    "psbt_version": 2,
+    "tx_version": 2,
+    "input_count": 1,
+    "input_script_type": "P2WSH_NO_CODESEPARATOR",
+    "fallback_locktime": 0,
+    "sequence": 4294967295,
+    "tx_modifiable": 0,
+    "sighash_type": "SIGHASH_ALL",
+    "require_minimal_compact_size": true,
+    "required_global_fields": [
+      "VERSION",
+      "TX_VERSION",
+      "FALLBACK_LOCKTIME",
+      "INPUT_COUNT",
+      "OUTPUT_COUNT",
+      "TX_MODIFIABLE"
+    ],
+    "required_input_fields": [
+      "PREVIOUS_TXID",
+      "OUTPUT_INDEX",
+      "SEQUENCE",
+      "WITNESS_UTXO",
+      "WITNESS_SCRIPT",
+      "SIGHASH_TYPE"
+    ],
+    "required_output_fields": [
+      "AMOUNT",
+      "SCRIPT"
+    ]
+  },
+  "maxima_authority_firewall": {
+    "forbidden_operational_payloads": [
+      "EIP7702_STANDING_DELEGATION_0x05",
+      "DELEGATECALL_IMPLEMENTATION_WRITE",
+      "UNBOUNDED_DURABLE_NONCE",
+      "REVERTING_ERC1271_STATICCALL"
+    ],
+    "require_max_spend_height_on_offchain_orders": true,
+    "min_independent_snapshot_clients_for_guard": 2
+  },
+  "baseline_policy": {
+    "opening_outpoints": {
+      "R": { "id": 0, "sats": 900000, "protected": true },
+      "A": { "id": 1, "sats": 40000, "protected": false },
+      "B": { "id": 2, "sats": 60000, "protected": false }
+    },
+    "budget_sats": 60000,
+    "reserve_floor_sats": 940000,
+    "max_fee_sats": 1000
+  },
+  "recovery_boundaries": {
+    "delay_blocks": 12960,
+    "outage_advance_blocks": 25920,
+    "original_confirm_height": 100000,
+    "later_deposit_confirm_height": 108000,
+    "check_tips": [112958, 112959, 125920]
+  }
+}
