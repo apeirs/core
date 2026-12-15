@@ -38,13 +38,22 @@ Freeze a versioned comparison with the same hardware, firmware, owner policy, in
 2. A comparison of abstract models applies only to those models. To claim a real strict difference, justify coverage of Aegis behaviors and actual reachability of the Suite outcome in the pinned workflow. An overapproximation of Suite alone cannot establish reachability. A missing public proof, an unavailable feature or an unpaired observation cannot supply the witness.
 3. If Aegis needs an extra trusted instruction channel, isolate its contribution by repeating the comparison with equivalent information, or name the stronger premise in the claim. If a comparison cannot be substantiated, publish the absolute guarantee alone. User error rates and operational tradeoffs require the [paired trial](trial.md). No percentage reduction in loss follows from theorem counts.
 
-### Reproduce the method and measure what remains trusted
+### Reuse the published tools for Aegis
 
-Use the [published study](https://google-deepmind.github.io/code-verification/) and [released artifacts](https://github.com/google-deepmind/code-verification) as separate references. Keep an upstream reproduction environment pinned independently of Core.
+Use the [published study](https://google-deepmind.github.io/code-verification/) and [released artifacts](https://github.com/google-deepmind/code-verification) as separate references. The first milestone is a new, independently checkable Aegis theorem. Full Signal replay is optional. Spend time on it only if it resolves a specific tooling question. Regenerating the Signal proofs is out of scope.
+
+| Candidate | Smallest useful experiment | Decision |
+| --- | --- | --- |
+| [Lean comparator](https://github.com/leanprover/comparator) and DeepMind challenge layout | Use the integrated Lake tools on one frozen statement. Change an underlying definition while retaining the theorem name. Require comparison to fail for that reason. | Start here. Keep the reference outside the prover tree. |
+| DeepMind AArch64 semantics and ELF loading | Check whether an isolated arithmetic routine can be related to its loaded bytes without pulling in the Signal application. | Evaluate before committing to a compiler target. Name any assumed caller or loader behavior. |
+| Export, replay and trusted dependency checks | Recheck one Aegis theorem from the bundle on a second machine with no network after acquisition. | Record exactly which checker accepted which statement. |
+| Signal protocol models and proofs | Read as examples of proof organization and stated assumptions. | Keep application-specific dependencies out of the payment core. |
+
+For each candidate record the revision, dependency closure, license review, compatible tools and outcome before adoption. Keep experiments isolated from Core's pins. An unavailable upstream example should be recorded and replaced with a minimal tool control so the Aegis theorem can proceed.
 
 | Level | Evidence to retain |
 | --- | --- |
-| Upstream replay | Start with one artifact. Then attempt the full published headline comparator suite on a pinned revision. Record per-statement results, required resources, licensing constraints and deviations. |
+| Tool validation | Try one representative published example and record deviations or blockers. Label a local substitute separately. |
 | Independent generation | Have a separate prover generate a new proof against a held-out Aegis statement. Record tools, human amendments, failures and cost. Replaying released proofs does not establish access to the original agents. |
 | Executable refinement | Extend the first arithmetic ELF to original bytes, full decisions and formatted output. Require case A and case D to separate despite identical amounts. Repeat after compiler and implementation changes. |
 | Protocol and cryptography | Model the sequence of owner, verifier and device events. Separate symbolic assumptions from computational bounds for the precise signature and hash properties relied on. Track each primitive implementation against its contract. State where the link to actual firmware ends. |
@@ -58,12 +67,31 @@ Attempt T4 and the two limit comparisons from T5 on decoded amounts. Start with 
 
 Use natural numbers for the independent reference. If P + C exceeds I, return INVALID without reporting a fee or debit. Otherwise compute fee = I − P − C and debit = I − C. Report both amounts and the two independent comparisons fee ≤ F and debit ≤ D. The result is an arithmetic report, never a payment MATCH. In particular, it cannot decide [case D](trial.md). Prove termination and exact outputs for every supported frame including equality and sums beyond 64 bits. Freeze output encoding, malformed-frame handling, resource bounds, error exits and the consumer's rejection of incomplete output before starting proof search.
 
-## Reproduction sequence
+### Arithmetic argument for independent review
 
-1. Pin one small, license-reviewed [DeepMind artifact](https://github.com/google-deepmind/code-verification) and its toolchain. Record exactly what replays. Evaluate the proposed [comparison and machine profiles](https://github.com/post-quantum-reserve/core/pull/215) independently. No assumption of access to the original generation service.
+For nonnegative amounts, first check C ≤ I. Only then form R = I − C and check P ≤ R. Both checks pass exactly when P + C ≤ I over natural numbers. Indeed, if C > I, adding P cannot reduce C. Otherwise I = R + C, so adding C to both sides of P ≤ R gives the desired equivalence. In the valid branch debit is R and fee is R − P. Both differences fit in the original word size. No machine addition of P and C is needed.
+
+Let M = 2^64 − 1. These are arithmetic controls, not Bitcoin amounts for an actual payment. In the last two columns, true means within the limit.
+
+| I | P | C | F | D | Fee | Debit | Fee ≤ F | Debit ≤ D |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 200000 | 50000 | 149000 | 1000 | 51000 | 1000 | 51000 | true | true |
+| 200000 | 50000 | 149000 | 999 | 51000 | 1000 | 51000 | false | true |
+| 200000 | 50000 | 149000 | 1000 | 50999 | 1000 | 51000 | true | false |
+| M | M | 1 | M | M | INVALID | — | — | — |
+| 0 | 0 | 1 | 0 | 0 | INVALID | — | — | — |
+| M | 1 | M − 1 | 0 | 1 | 0 | 1 | true | true |
+
+This argument still needs kernel checking and an executable refinement proof. After arithmetic, compare the recipient to the independent instruction to separate A from D. This step tests whether the proof can address a distinction an owner cares about.
+
+## Aegis proof sequence
+
+1. Select the smallest reusable component for the Aegis claim and pin its toolchain. Record exactly what replays. Evaluate the proposed [comparison and machine profiles](https://github.com/post-quantum-reserve/core/pull/215) independently. No assumption of access to the original generation service.
 2. Retain the approved statement and all reachable definitions outside the prover workspace. Compare the kernel-checked theorem to that reference and audit transitive axioms. A deliberate statement change must fail comparison. Route amendments back through independent review.
 3. Use [case A](trial.md) to distinguish inclusive limits from strict ones. Require a checked witness for the different rule, an accepted equivalent implementation and reachable passing and failing results. A failed proof search is inconclusive.
 4. Pin the static AArch64 ELF digest, loaded bytes, instruction semantics, entry, calling convention, memory, loader and I/O assumptions. Establish the relation between the executed code and the frozen arithmetic report. Source or intermediate-language refinement and matching builds are useful separate results.
 5. Give a second operator a complete offline bundle with statement, definitions, build pins, checker, proof objects, artifact and instructions. Rebuild, compare bytes and replay without the original prover. Change compiler version and repeat for the new artifact. Record discrepancies, wall time, memory, proof repair and residual assumptions. If only a model replays, publish that boundary.
+
+Track setup, generation, checking and repair separately. Record wall time, peak memory, operator time, model usage and actual spend when known. Mark unavailable figures unknown. Compare the cost of the next property with the first.
 
 For each result publish claim IDs, scope, approved reference and artifact digests, checker versions, reviewer, date, assumptions, exclusions, and outcome (checked proof, checked disproof or inconclusive). Keep observations separate. No inference extends to Connect, the browser, operating system, device firmware, physical display, network state or the authenticity of the original intent.
