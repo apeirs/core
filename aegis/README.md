@@ -1,5 +1,11 @@
 # Continuon Aegis
 
+**First engineering priority · [Aegis Payments](payments/README.md)**
+
+Compare one Bitcoin payment using an existing Trezor with the same payment in Trezor Suite Web. Start with the [comparison trial](payments/trial.md) and [executable proof pilot](payments/verification.md) in parallel. All work remains synthetic and read-only.
+
+## Treasury continuity research
+
 **Draft product specification · v0.1 · 15 December 2026**
 
 Before an owner approves a Bitcoin payment, can an independent reader explain **what would leave, what would remain and who could still spend it**?
