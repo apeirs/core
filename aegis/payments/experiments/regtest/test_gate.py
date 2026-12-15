@@ -3,9 +3,10 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import unittest
-from bitcoin.core import CTransaction, CMutableTransaction
-from bitcoin.core.script import CScript
+from embit.transaction import Transaction
+from embit.script import Script
 from adapter import check
+from wire import decode, receive
 from verify import BASE, descriptors, pre_sign, post_sign
 
 
@@ -30,7 +31,7 @@ class Gate(unittest.TestCase):
         self.signed = bytes.fromhex(self.r['signed'])
         self.approved = bytes.fromhex(self.r['approved'])
         funding = bytes.fromhex(self.r['funding'])
-        self.prev = {CTransaction.deserialize(funding).GetTxid(): funding}
+        self.prev = {Transaction.parse(funding).hash(): funding}
 
     def assess(self, **changes):
         args = dict(instruction=self.intent, descriptor=self.desc,
@@ -43,7 +44,7 @@ class Gate(unittest.TestCase):
                          ('reject', reason, None))
 
     def mutable(self):
-        return CMutableTransaction.from_tx(CTransaction.deserialize(self.approved))
+        return Transaction.parse(self.approved)
 
     def test_equality_and_order(self):
         for name in ['one.json', 'fixture.json', 'three.json']:
@@ -52,7 +53,7 @@ class Gate(unittest.TestCase):
             self.assertEqual((d.status, d.fee, d.debit, d.approved),
                              ('match', 1000, 51000, self.approved))
             tx = post_sign(d.approved, self.prev, self.signed)
-            self.assertEqual(tx.GetTxid()[::-1].hex(), self.r['txid'])
+            self.assertEqual(tx.txid().hex(), self.r['txid'])
             other = self.mutable()
             other.vout.reverse()
             self.assertEqual(self.assess(unsigned=other.serialize()).approved, other.serialize())
@@ -77,8 +78,8 @@ class Gate(unittest.TestCase):
                 self.deny(reason, instruction={**self.intent,field:value})
         # Valid alternative instructions and proposals must not depend on fixture amounts.
         tx = self.mutable()
-        tx.vout[1].nValue -= 51
-        tx.vout[0].nValue += 50
+        tx.vout[1].value -= 51
+        tx.vout[0].value += 50
         d = self.assess(unsigned=tx.serialize(),
                         instruction={**self.intent,'amount':49949,'fee_cap':1001})
         self.assertEqual((d.status,d.fee,d.debit), ('match',1001,50950))
@@ -109,27 +110,27 @@ class Gate(unittest.TestCase):
             self.deny('outpoint', instruction=intent)
 
     def test_unsigned(self):
-        for field, value, reason in [('nVersion',1,'version'),('nLockTime',1,'locktime')]:
+        for field, value, reason in [('version',1,'version'),('locktime',1,'locktime')]:
             tx = self.mutable()
             setattr(tx, field, value)
             self.deny(reason, unsigned=tx.serialize())
         for i in range(2):
             tx = self.mutable()
-            tx.vin[i].nSequence -= 1
+            tx.vin[i].sequence -= 1
             self.deny('sequence', unsigned=tx.serialize())
             tx = self.mutable()
-            tx.vout[i].scriptPubKey = CScript(flip(tx.vout[i].scriptPubKey,-1))
+            tx.vout[i].script_pubkey = Script(flip(tx.vout[i].script_pubkey.data,-1))
             self.deny(['change ownership','recipient or amount'][i],unsigned=tx.serialize())
         tx = self.mutable()
         tx.vin[1] = tx.vin[0]
         self.deny('duplicate input', unsigned=tx.serialize())
         tx = self.mutable()
-        tx.vin[0].scriptSig = CScript([1])
+        tx.vin[0].script_sig = Script(bytes([1]))
         self.deny('scriptSig', unsigned=tx.serialize())
         tx = self.mutable()
-        tx.vout[0].nValue += 1001
+        tx.vout[0].value += 1001
         self.deny('fee cap', unsigned=tx.serialize())
-        tx.vout[0].nValue = 0
+        tx.vout[0].value = 0
         self.deny('output amount', unsigned=tx.serialize())
         tx.vout.pop()
         self.deny('shape', unsigned=tx.serialize())
@@ -138,53 +139,39 @@ class Gate(unittest.TestCase):
 
     def test_proposal_evidence(self):
         tx = self.mutable()
-        tx.vout[1].scriptPubKey = CScript(flip(tx.vout[1].scriptPubKey,-1))
+        tx.vout[1].script_pubkey = Script(flip(tx.vout[1].script_pubkey.data,-1))
         self.deny('recipient or amount', unsigned=tx.serialize(), previous={})
         self.assertEqual(self.assess(instruction=None, unsigned=tx.serialize()).status, 'hold')
         self.deny('transaction size', unsigned=b'')
         self.deny('transaction size', unsigned=bytearray(self.approved))
         self.deny('account path', instruction={**self.intent, 'change_index':True})
         self.deny('recipient script', instruction={**self.intent,
-                  'recipient_script':tx.vout[0].scriptPubKey.hex()})
+                  'recipient_script':tx.vout[0].script_pubkey.data.hex()})
         with self.assertRaisesRegex(ValueError, 'approval mismatch'):
             post_sign(self.approved, self.prev, flip(self.signed,-1))
 
     def test_adapter_paths(self):
         self.select('three.json')
         # Substitute a different internal child in a host acknowledgement only.
-        from trezorlib import messages as m, protobuf
-        import io
-        from adapter import unpack
-        records = self.r['packets']
-        for j,(sender,raw) in enumerate(records):
-            if sender != 'host' or not raw.startswith('3f23230016'):
-                continue
-            n = int(raw[10:18],16)
-            if n <= 55:
-                continue
-            (_,body), = unpack(records[j:j+2])
-            ack = protobuf.load_message(io.BytesIO(body),m.TxAck)
-            if ack.tx.inputs and ack.tx.inputs[0].address_n == BASE+[1,0]:
-                ack.tx.inputs[0].address_n[-1] = 1
-                out = io.BytesIO()
-                protobuf.dump_message(out,ack)
-                b = out.getvalue()
-                self.assertEqual(len(b), n)
-                records[j][1] = raw[:18]+b[:55].hex()
-                records[j+1][1] = '3f'+b[55:].ljust(63,bytes(1)).hex()
-                with self.assertRaisesRegex(ValueError,'input path or value'):
+        from wire import path
+        old = path(1,BASE+[1,0])
+        new = path(1,BASE+[1,1])
+        for pair in self.r['packets']:
+            if pair[0] == 'host' and old.hex() in pair[1]:
+                pair[1] = pair[1].replace(old.hex(),new.hex())
+                with self.assertRaisesRegex(ValueError,'acknowledgement mismatch'):
                     check(self.r)
                 return
         self.fail('missing prior-change acknowledgement')
 
     def test_mismatches(self):
         self.select('three.json')
-        tx = CTransaction.deserialize(self.signed)
+        tx = Transaction.parse(self.signed)
         for field in [item.serialize() for item in (*tx.vin,*tx.vout)]:
             with self.assertRaisesRegex(ValueError,'approval mismatch'):
                 post_sign(self.approved,self.prev,self.signed.replace(field,flip(field,0)))
-        for i,w in enumerate(tx.wit.vtxinwit):
-            sig,key = w.scriptWitness.stack
+        for i,w in enumerate(tx.vin):
+            sig,key = w.witness.items
             for data,idx,reason in [(sig,-1,'signature scope'),(key,-1,'funding script'),
                                     (sig,-2,f'invalid signature {i}')]:
                 with self.subTest(i=i,reason=reason), self.assertRaisesRegex(ValueError,reason):
@@ -200,6 +187,24 @@ class Gate(unittest.TestCase):
             post_sign(self.approved,changed,self.signed)
         with self.assertRaisesRegex(ValueError,'missing funding'):
             post_sign(self.approved,{},self.signed)
+
+    def test_altered_reply(self):
+        for pair in self.r['packets']:
+            raw = bytes.fromhex(pair[1])
+            if pair[0] == 'host' and raw[:5] == b'?##\x00\x16':
+                pair[1] = flip(raw, 12).hex()
+                with self.assertRaisesRegex(ValueError, 'acknowledgement mismatch'):
+                    check(self.r)
+                return
+        self.fail('fixture has no TxAck')
+
+    def test_wire_bounds(self):
+        for raw in ('088000', '08010802', '0a02ff', '00ff'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode(bytes.fromhex(raw))
+        for raw in (bytes(64), b'?##'+bytes(2)+(4097).to_bytes(4,'big')+bytes(55)):
+            with self.assertRaises(ValueError):
+                receive(lambda: raw)
 
     def test_incomplete(self):
         self.r['packets'].pop()

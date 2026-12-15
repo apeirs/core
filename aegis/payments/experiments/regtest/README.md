@@ -6,16 +6,23 @@ The host evaluates an instruction before calling SignTx. After signing, it check
 
 ## Reproduce
 
-Use disposable Linux x86_64 with glibc, SDL2, SDL2_image, curl, tar, sha256sum and a fresh Python 3.12 virtual environment. Run from this directory.
+Run `bash replay.sh` here with Python 3.12 and curl. This checks the committed recordings and negative controls. For completely offline replay set AEGIS_CACHE to an absolute directory containing embit-0.8.0.tar.gz. Otherwise the script fetches the pinned source archive from PyPI.
+
+For fresh confirmations on disposable Linux x86_64 with glibc, SDL2, SDL2_image, tar and sha256sum, supply an independently obtained [T2T1 2.10.0](https://data.trezor.io/dev/firmware/releases/emulators-new/T2T1/trezor-emu-core-T2T1-v2.10.0) test target.
 
 ```sh
-python3 -m pip install -r requirements.txt
-bash replay.sh
+EMULATOR=/absolute/path/to/T2.10.0 bash replay.sh
 ```
 
-The script first verifies the three captures and runs negative controls. It then checks the digests of [Bitcoin Core 29.0](https://bitcoincore.org/bin/bitcoin-core-29.0/) and the [T2T1 2.10.0 emulator](https://data.trezor.io/dev/firmware/releases/emulators-new/T2T1/trezor-emu-core-T2T1-v2.10.0). Each case gets its own temporary profile, regtest chain, synthetic account and miner. RPC and emulator traffic stay on loopback with peer networking disabled. Leave local ports 28443 and 23941–23943 free. Use an isolated host with no devices attached. Direct Python dependencies are pinned. Transitive dependencies and system libraries are trusted.
+The live run checks the emulator digest and fetches and checks [Core 29.0](https://bitcoincore.org/bin/bitcoin-core-29.0/) unless the cache also supplies bitcoin-29.0-x86_64-linux-gnu.tar.gz. Use an isolated host without devices or other listeners on 28443 and 23941–23943. Each case uses a temporary profile, synthetic account, automated debug confirmation and private regtest chain on loopback with peer networking disabled. AEGIS_OUTPUT may name an unused absolute directory for one.json, two.json and three.json. Fresh hashes and signatures vary.
 
-For offline runs set AEGIS_CACHE to an absolute directory containing bitcoin-29.0-x86_64-linux-gnu.tar.gz and T2.10.0. To retain fresh public records set AEGIS_OUTPUT to an unused absolute directory name. The script creates one.json, two.json and three.json there. Keys, order, signatures and hashes may change. For offline fixture checks alone run `python3 adapter.py` and `python3 test_gate.py`.
+## Dependencies and provenance
+
+[dependency.py](dependency.py) checks the reviewed MIT notice, archive digest, allowlist and absence of declared runtime dependencies. The isolated interpreter loads only the selected Python sources of embit 0.8.0 and skips site packages, build hooks and bundled native backends. This experiment trusts Python, the host and those sources. The pure Python backend is for public fixture verification and synthetic tests only.
+
+Existing recordings were made with tooling that imported trezor and python-bitcoinlib. Neither package is required now. The optional firmware emulator is a separate interoperability target. We neither import nor distribute it. Its own terms still apply. This design proposes no license exception.
+
+The packet code targets the [2.10.0 message definitions](https://github.com/trezor/trezor-firmware/tree/core/v2.10.0/common/protob) and observable fixture bytes. SignTx (15) opens the exchange. TxRequest (21) selects a precomputed TxAck (22) from the approved transaction and single funding transaction. ButtonRequest (26) gets ButtonAck (27). The recorder compares each logical reply and reassembles signed chunks. This narrow codec is test tooling. Review provenance under Constitution §3.1 before reuse. No independent clean-room attestation is claimed.
 
 ## The checked boundary
 
@@ -26,7 +33,7 @@ For offline runs set AEGIS_CACHE to an absolute directory containing bitcoin-29.
 * The unsigned profile requires version 2, locktime zero, final sequences, empty scriptSigs, no witness, one to three distinct inputs and exactly one payment plus one change output in either order. Fee is input total minus output total. Debit is input total minus owned change. The chosen output order is frozen at match.
 * `post_sign(approved, previous, signed)` checks exact witness-stripped identity, previous hashes and selected outputs, compressed public keys and each BIP143 SIGHASH_ALL signature. Version, sequence and locktime are already bound by byte identity. It cannot stop use of a signature already released.
 
-[run.py](run.py) creates synthetic instructions and funds, runs the checks around the emulator and verifies mempool acceptance, confirmation and inclusion. [adapter.py](adapter.py) checks recorded messages and result chunks separately. The test harness uses LGPL-3.0-only trezorlib. A production transport needs separate implementation or a license decision. No firmware protocol theorem is assumed.
+[run.py](run.py) creates synthetic instructions and funds, runs the checks around the emulator and verifies mempool acceptance, confirmation and inclusion. [adapter.py](adapter.py) checks recorded messages and result chunks separately. The adapter is outside the checked core. No firmware protocol theorem is assumed.
 
 ## Public observations
 
@@ -47,3 +54,5 @@ The instruction, funding facts and account are explicit test inputs in one proce
 ## Regression coverage
 
 The required repository Python test job discovers `scripts/test_aegis_regtest.py` without third-party packages. It exercises the same decision, change identification and limit checks used by the host. It does not install the wallet dependencies. Run the separate replay above for descriptor derivation, parsing, signatures, session checks and live confirmations. The lesson entries L-261215-aln6 and L-261215-stfm track those boundaries.
+
+The same job discovers [dependency checks](../../../../scripts/test_aegis_dependencies.py) for static imports and the exact manifest (L-261215-enhj). Dynamic loading, external executables and the archive itself require separate review or replay.

@@ -2,7 +2,23 @@
 
 [Continuon Aegis](README.md) · Proposed proof obligations for 2027
 
-**Target.** A replacement team can rebuild a small decision program, independently check a proof about the exact executable and recover the same conclusions from the original evidence. Each result must identify the input boundary it covers. All obligations below are open.
+## Bitcoin payment guarantees
+
+Start with one independently approved regtest P2WPKH payment. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) contains proposed statements only. Type-check with `lean aegis/payments/PaymentGuaranteesSpec.lean` from the repository root using Lean 4.36.0. All five proofs remain open.
+
+| Contract | Required result | Distinguishing case |
+| --- | --- | --- |
+| P1 Payment integrity | Exactly the instructed script and amount once, plus positive change to a distinct independently derived script, in either order. | Swap order successfully, reject a second payee or a changed final script byte. |
+| P2 Conservation | Verified inputs equal all outputs plus fee and also equal change plus debit. Compute in satoshis within the money range. | Reject an output deficit or intermediate overflow. |
+| P3 Authority | Authenticate a fresh instruction, network context and exact distinct authorized outpoints. Enforce version, final sequences, locktime and inclusive fee and debit caps before SignTx. | Accept equality at each cap, reject one satoshi over. Hold missing evidence. |
+| P4 Presentation | Independently reading the summary recovers network, decision, payee, change, fee and debit, distinguishing unknown from zero. | Swap fee and debit or display unknown as zero. |
+| P5 Execution integrity | Only request signing of the matched bytes. Submit only the returned transaction after witness stripping recovers those exact bytes and every signature verifies against its funding output. | Reject a reordered signed result or one invalid witness. |
+
+PaymentContract composes the obligations for one attempt. Require success on every valid supported case. Both HOLD and REJECT withhold approval. The statement leaves their detailed classification open. Freeze the independent decoder, summary reader, witness stripping and signature semantics before proving refinement. Network comes from authenticated context, since transaction bytes alone do not encode it. Evidence must bind the instruction, account, change derivation, funding and chain state to this attempt. A Boolean supplied by a wallet cannot establish authenticity.
+
+The [regtest harness](payments/experiments/regtest/README.md) exercises parts of P1–P3 and P5 for one to three inputs and exactly two outputs. Authentication, freshness, spendability evidence, faithful human presentation and control of a compromised host remain open. A post-sign check can stop this host's submission only. No measured advantage over Suite or Sparrow follows.
+
+## Archived reserve work · V1–V4 on hold
 
 ## 1. Freeze the meaning before writing proofs
 
@@ -33,7 +49,7 @@ Conditional confirmation removes competing orders. Subtracting the candidate fro
 | V2 · Decision | MATCH implies all required policy checks, including `paid + D(T) ≤ budget`, `B ≥ floor + D(T)` and `inputs(T) ∩ protected = ∅` for every feasible T in the combined search. For complete supported inputs satisfying every rule, return MATCH. Preserve established violations when unrelated evidence is missing. | B must succeed, A must fail, C must remain UNKNOWN and I must preserve both findings. L fails only on protection. M tests settlement. An always-UNKNOWN program fails. |
 | V3 · Evidence and bytes | For every complete report (MATCH, REJECT or UNKNOWN), each factual field must agree with the independent interpretation of the bound evidence or explicitly record why it is unknown. Cover prior and candidate transactions, funding, change, fees, digest, policy, debits, violation witnesses, recovery eligibility, freshness and conditional ceilings. Require all supported known fields. | C’s known debit, Isolated’s ceiling despite UNKNOWN, D, E, F, H and J plus two otherwise equal proposals with a different output order. Recompute the transaction and digest for each. |
 | V4 · Authority through time | In the isolated funding model, every allowed history preserves the reserve even if operating orders are withheld, copied, reordered or held by both agents. | Require a reachable operating payment. The shared-funding witness must invalidate the 60,000 claim. Unresolved evidence must suppress it. |
-| V5 · Executable | Under stated loader, memory and I/O assumptions, each complete decision emitted by the pinned executable refines the frozen reference. Include failure paths and demonstrate successful completion on supported inputs within stated bounds. | Replay both a reachable MATCH and a rejection against the actual binary. Test incomplete output separately at the consumer boundary. |
+| V5 · Executable | Under stated loader, memory and I/O assumptions, each execution of the pinned payment kernel refines the frozen P1–P3 decision under the named evidence contracts. Include failure paths and demonstrate successful completion on supported inputs within stated bounds. | Replay both a reachable MATCH and a rejection against the actual binary. Test incomplete output separately at the consumer boundary. |
 
 An example or test helps evaluate a statement. It cannot establish the universal result. A proof of V1 alone supports no claim about a PSBT, a screen or a signing device.
 
@@ -45,15 +61,13 @@ Then prove by induction that the reserve remains outside coalition control on ev
 
 Separately justify why the supplied evidence describes this model. Label each premise as observed, stipulated for the experiment or unknown. If an independent reader cannot establish a premise, retain the conditional theorem and withhold its application. The [threat model](threat-model.md) defines this distinction.
 
-## 3. From specification to executable
+## 3. Active payment verification plan
 
-1. **Reference and checks.** A second implementer computes expected facts without importing the candidate reader or its generated outputs. Use the paper examples, independently decoded fixtures and a private regtest history. Enumerate all subsets for the at-most-16-order reference. A feasible witness alone proves only a lower bound.
-2. **Lean model.** Aim first at V1, V2 and V4. Separate definitions from proof terms. Follow [Architecture §8](../ARCHITECTURE.md) and the repository's locked-statement discipline for any later Lean contribution. Check for uninhabited premises and verify the transitive axiom set against the three permitted standard axioms.
-3. **Small binary.** Start V5 with a deterministic offline accounting program consuming a bounded decoded record. Pin its AArch64 ELF bytes and prove the relation from input frame through output frame. The decoder, snapshot, operating system and display remain explicit assumptions at this stage.
-4. **Full decision path.** Extend the executable proof to V3 and V2 together, from the original candidate and prior PSBT bytes, instructions, history and control evidence through reconciliation and the complete machine-readable report. Include the human-summary formatter and prove it preserves values, scope, conditions and unknowns. Physical display remains outside the theorem. Include checked arithmetic, resource limits, malformed input, all error exits and output framing. Identify unproved hashing, script or system contracts by name. A decoder left outside the theorem limits the claim to decoded records.
-5. **Independent replay.** Give a second team the frozen statements, source, toolchain pins, build recipe, binary digest, proof objects, approved definitions and checker instructions. Require byte-identical rebuild and kernel replay without the original prover, hosted service or network access after acquisition. Publish discrepancies and resource use. A matching build and a checked theorem are separate results.
-
-Use [AlphaProof Code's published artifacts](https://github.com/google-deepmind/code-verification) as a methodological reference. Evaluate the AArch64 semantics, theorem comparison and replay tools on one small case first. Pin compatible versions independently of Core and review licensing before reuse. Availability of the research artifacts does not guarantee access to the original proof-generation infrastructure.
+1. **Freeze first.** Commit the statements, reachable definitions, assumptions and positive and negative fixtures separately from proofs. Obtain independent non-OpenAI review under AGENTS.md §1.7. A changed statement restarts review.
+2. **Check semantics at source.** Compare decoding, descriptors, BIP32, script encoding, BIP143, stripped identity and signature handling against Core 29.0 and the recordings. Use Lean references and bounded checks such as Kani with published bounds. Name SHA-256, HASH160 and secp256k1 contracts and their implementations. Prove summary round trips at source. Test transport, protobuf, RPC and UI against recordings and manual observations. Physical display and consent remain outside the theorem.
+3. **Measure ProofLib V2 first.** Use [DeepMind's infrastructure](https://github.com/google-deepmind/code-verification) on the unchanged 132-byte recipient object from #232. Translation alone does not prove its 0/1/2 contract. Require IRFnOk, loop, memory and ABI obligations, and the short-loop mutant failing in Lean. Separate library and marginal cost, peak memory, elapsed time, proof size and iterations. Proceed only if CI memory suffices and work takes hours rather than days.
+4. **V5 binary scope.** Target one pinned heap-free no_std AArch64 decision kernel. Walk raw unsigned bytes, consume the entire input and check every hint against bytes or independently verified evidence. Bind every outpoint to its value, enforce the profile, classify every output and check arithmetic and caps. Cover malformed lengths, all exits, memory, ABI, output framing, termination and resource bounds. Require Lean controls for skipped script bytes, omitted locktime and excessive fees. If this stalls, publish the obstruction and use source refinement or bounded parsing with a smaller kernel. Disclose any decoded-input assumption. Preserve real payment shapes.
+5. **Independent replay.** Rebuild byte-identically and replay proofs against frozen digests without the original prover. Recheck on compiler changes. This result covers only the kernel on the specified machine. A host can bypass it. Any independent enforcement boundary requires separate design and approval.
 
 ## 4. Record exactly what passed
 
