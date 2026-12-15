@@ -1,23 +1,46 @@
 import Lean
 
+/-!
+Gate G2 axiom audit for `aegis`.
+
+The theorem list is read from `AxiomCheck.lean` as text. Their axioms are collected
+from the environment loaded by `importModules`, never from the printed output of an
+elaborated file. Proof files can define new commands, so output printed while
+elaborating them cannot be trusted. The audited modules are not imported into this
+executable, so their initializers never run here. `lake build` must run first.
+-/
+
 open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
 instance : MonadEnv EnvM where
   getEnv := get
   modifyEnv := modify
 
-def listedTheorems (text : String) : List Name :=
-  (text.splitOn "\n").filterMap fun line =>
-    match ((line.replace "\r" "").splitOn " ").filter (· ≠ "") with
-    | ["#print", "axioms", n] => some n.toName
-    | _ => none
+/-- Names listed on `#print axioms <name>` lines of `AxiomCheck.lean`. The file is
+not elaborated, so parse it strictly: after dropping `--` comments and normalizing
+tabs, every non-blank line must be `import <module>` or `#print axioms <name>`. -/
+def listedTheorems (text : String) : Except String (List Name) := do
+  let mut names := []
+  for raw in text.splitOn "\n" do
+    let line := ((raw.replace "\r" "").replace "\t" " ").splitOn "--" |>.headD ""
+    match (line.splitOn " ").filter (· ≠ "") with
+    | [] => pure ()
+    | ["import", _] => pure ()
+    | ["#print", "axioms", n] => names := names ++ [n.toName]
+    | _ => throw s!"unexpected line in AxiomCheck.lean: {raw}"
+  return names
 
 def main : IO UInt32 := do
-  let targets := listedTheorems (← IO.FS.readFile "AxiomCheck.lean")
+  let parsed := listedTheorems (← IO.FS.readFile "AxiomCheck.lean")
+  if let .error e := parsed then
+    IO.eprintln e
+    return 1
+  let targets := parsed.toOption.getD []
   if targets.isEmpty then
     IO.eprintln "No `#print axioms` targets found in AxiomCheck.lean."
     return 1
@@ -25,7 +48,13 @@ def main : IO UInt32 := do
   let env ← importModules #[{ module := `Aegis }] {} 0
   let mut failed := false
   for n in targets do
-    if !env.contains n then
+    match env.find? n with
+    | some (.thmInfo _) => pure ()
+    | some _ =>
+      IO.eprintln s!"{n}: not a theorem"
+      failed := true
+      continue
+    | none =>
       IO.eprintln s!"{n}: not found in the `Aegis` environment"
       failed := true
       continue
@@ -38,5 +67,5 @@ def main : IO UInt32 := do
   if failed then
     IO.eprintln "Gate G2 axiom check FAILED for aegis."
     return 1
-  IO.println "Gate G2 axiom check passed for aegis."
+  IO.println s!"Gate G2 axiom check passed for aegis ({targets.length} theorems)."
   return 0
