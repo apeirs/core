@@ -17,13 +17,13 @@ Review the [end-to-end proof and comparison goals](verification.md#long-term-goa
 | Work | First deliverable | Decision |
 | --- | --- | --- |
 | [Payment and Suite comparison](https://github.com/post-quantum-reserve/core/issues/218) | [Hand-worked decisions and comparison protocol](trial.md) | Can the owner obtain independent evidence and make a better decision, or independently substantiate a guarantee? |
-| [AlphaProof Code pilot](https://github.com/post-quantum-reserve/core/issues/219) | [One exact executable claim](verification.md) replayed by someone else | What can we recheck after rebuilding, at what cost and with what assumptions? |
+| [Aegis proof using AlphaProof Code tools](https://github.com/post-quantum-reserve/core/issues/219) | [One original fee and debit theorem](verification.md), then independent replay for the pinned executable | What can we recheck after rebuilding, at what cost and with what assumptions? |
 
 Neither experiment depends on Core Testnet, a new asset or a new hardware device. Finish both reports even if one is inconclusive.
 
 ## Order of work
 
-1. Freeze the payment meaning, independent evidence sources and held-out comparison. In parallel, try the small executable theorem. Keep independent review of the statement separate from proof generation.
+1. Freeze the payment meaning, independent evidence sources and held-out comparison. In parallel, validate selected tools on one example and prove the Aegis calculation. Extend it to the exact executable. Full Signal replay is optional. Keep independent review of the statement separate from proof generation.
 2. Build two read-only readers from the approved rules. Compare reports on fresh original bytes before disclosing the answers. Resolve disagreements against separately obtained facts. Require correct known amounts and decisions, zero false matches and reachable matches. Report every hold.
 3. Review the evidence. If Suite provides equivalent evidence and decisions with comparable effort, publish the results and stop expanding. If only the proof is useful, keep a standalone verifier. If only the reader helps, describe its measured behavior and leave binary assurance open.
 4. Only after separate approval, test the proposed device interface in an emulator. A later physical test would use a dedicated test device and test network after compatibility review. A real-value pilot requires a new decision. No earlier result authorizes it.
