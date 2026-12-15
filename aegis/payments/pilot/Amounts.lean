@@ -64,5 +64,28 @@ theorem amounts (prog : CpuProgram) (s : CpuState)
     rw [BitVec.toNat_sub_of_le (x := s.regs.read 0 - s.regs.read 2) (y := s.regs.read 1) (BitVec.le_def.mpr (by omega)), h]
     omega
 
+-- The replay script compares this image directly to the Rust symbol.
+def image : List (BitVec 8) := [0, 0, 2, 203, 1, 0, 1, 203, 192, 3, 95, 214]
+
+def entry (i p c : BitVec 64) : CpuState :=
+  { os := ()
+    pc := 4096
+    regs := ⟨fun n => if n = 0 then i else if n = 1 then p else if n = 2 then c
+                      else if n = 30 then 8192 else 0⟩
+    mem := Mem.ofFn (fun a => image[a.toNat - 4096]?.getD 0)
+      (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4108 then some Perm.rx else none) }
+
+-- Exhibit an actual loaded starting state for every valid triple.
+set_option maxRecDepth 4096 in
+theorem runImage (prog : CpuProgram) (i p c : BitVec 64)
+    (valid : p.toNat + c.toNat ≤ i.toNat) :
+    let s := entry i p c
+    Steps prog s (finish s) ∧ (finish s).pc = 8192 ∧ (finish s).mem = s.mem ∧
+    ((finish s).regs.read 0).toNat = i.toNat - c.toNat ∧
+    ((finish s).regs.read 1).toNat = i.toNat - (p.toNat + c.toNat) := by
+  refine amounts prog (entry i p c) rfl ?_ ?_ ?_ valid
+  all_goals simp only [loaded, entry]; exact ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+
 #print axioms amounts
+#print axioms runImage
 end Aegis
