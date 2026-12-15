@@ -2,6 +2,8 @@
 
 [Continuon Aegis](README.md) · Proposed engineering plan · December 2026
 
+> **Sequencing update.** [Aegis Payments](payments/README.md) comes first. The quarters below describe the original treasury research sequence. The 180-day exercise remains a later continuity experiment.
+
 **Year-end demonstration.** A new operator takes over a synthetic Bitcoin treasury after 180 simulated days offline. The original app, provider and agent are gone. The former agent still holds valid orders. A replacement team reconstructs the spending limits, verifies an exact payment, checks a proof about the executable it rebuilt and completes a recovery on a private chain without the original software. No permission from Continuon is needed.
 
 Run the demonstration with the history complete, with operating orders withheld, and with evidence about reserve authority missing. The reader must tell the difference. A correct refusal is part of the demonstration.
