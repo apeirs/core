@@ -6,6 +6,12 @@ Can someone send Bitcoin with their existing Trezor and independently check that
 
 This phase uses synthetic evidence only. It provides no wallet, device connection, signing, broadcast or custody service. Never put personal wallet records in public fixtures.
 
+## Verification ambition
+
+Prove as much of the owner's actual payment decision as possible, from independent intent and original transaction bytes through the exact executable, explanation and eventual device interaction. Aim to demonstrate a strict improvement over Suite for specific harms under matched conditions. Publish the boundary even when no advantage is established.
+
+Review the [end-to-end proof and comparison goals](verification.md#long-term-goal--prove-the-payment-decision-end-to-end) from day one. The arithmetic pilot tests the tools. Cases A and D have identical arithmetic and require opposite decisions. The full verifier must explain why.
+
 ## Start two experiments now
 
 | Work | First deliverable | Decision |
