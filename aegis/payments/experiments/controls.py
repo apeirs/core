@@ -15,24 +15,25 @@ def classify(outs, point, allowed, funds, change, intent=True, conflict=False,
     # Only one input and one designated payee. Ownership is an external fact.
     if conflict or not 1 <= len(outs) <= 2 or any(n < 0 for _,n in outs):
         return 'reject', None, None
-    pay = [n for script,n in outs if script == PAY]
-    other = [(script,n) for script,n in outs if script != PAY]
-    bad = point != allowed or (intent and pay != [50000])
     total = sum(n for _,n in outs)
     fee = None if funds is None else funds-total
-    if fee is not None and not 0 <= fee <= fee_cap:
+    bad = fee is not None and fee < 0
+    if intent:
+        pay = [n for script,n in outs if script == PAY]
+        bad |= point != allowed or pay != [50000]
+        bad |= fee is not None and fee > fee_cap
+    # Ownership comes from the supplied change evidence, even with a bad payee.
+    owned = [n for script,n in outs if change is not None and script == change]
+    retained = None
+    if owned:
+        retained = sum(owned)
+        bad |= len(owned) != 1
+    elif len(outs) == 1 and (not intent or outs[0][0] == PAY):
+        retained = 0
+    elif intent and change is not None:
         bad = True
-    retained = 0
-    if other:
-        if change is None:
-            retained = None
-        elif len(other) != 1 or other[0][0] != change:
-            bad = True
-            retained = None
-        else:
-            retained = other[0][1]
     debit = None if funds is None or retained is None else funds-retained
-    if debit is not None and not 0 <= debit <= debit_cap:
+    if debit is not None and (debit < 0 or (intent and debit > debit_cap)):
         bad = True
     verdict = 'reject' if bad else 'hold' if not intent or debit is None else 'match'
     return verdict, fee, debit
@@ -79,6 +80,13 @@ def run():
                 changed = [(s,n-int(s != PAY)) for s,n in outs]
                 check('excess',('reject',1001,51001),outs=changed)
                 check('fee-gap',('reject',1001,None),outs=changed,change=None)
+    # Regression checks outside the original 76-case count.
+    owned = b'known change'
+    swapped = [(b'different recipient',50000),(owned,149000)]
+    assert classify(swapped,1,1,200000,owned) == ('reject',1000,51000)
+    assert classify(swapped,1,2,200000,owned,intent=False,
+                    fee_cap=0,debit_cap=0) == ('hold',1000,51000)
+    assert classify(swapped,1,2,198999,owned,intent=False) == ('reject',-1,49999)
     print(counts)
 
 
