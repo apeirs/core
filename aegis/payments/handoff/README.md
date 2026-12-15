@@ -6,7 +6,7 @@ Candidate contract for [#227](https://github.com/post-quantum-reserve/core/issue
 
 Require both AllPrefixes and BeforeRelease of a separate implementation, with its actual initial state and event transition. For every input history, compare the complete host emissions at every step with the reference, including silence. There is no successful-completion hypothesis. A correct proposal must be able to progress. A blanket refusal fails this contract. A signature can arrive in any request or finish, including the very first receive. AllPrefixes covers finish and interrupted histories as well. BeforeRelease states the nonterminal case separately. It never infers release timing from the sample.
 
-The first offer is SignTx. The reference then requires a fixed 27-request schedule including three normal-channel button acknowledgements. Each accepted offer equals the entire framed encoding computed from the approved facts, with no missing, duplicate or extra fields. A wrong epoch, wrong order, unknown request, cancellation or mismatch permanently closes the session. Parse failures map to abort. Each fresh attempt requires a new approval. Repeated requests at different positions get the same answer. The result field confers no authority. The result assembler remains responsible for returned chunks and signatures.
+The first offer is SignTx. The reference then requires a 27-request schedule selected by approved output order including three normal-channel button acknowledgements. Each accepted offer equals the entire framed encoding computed from the approved facts, with no missing, duplicate or extra fields. A wrong epoch, wrong order, unknown request, cancellation or mismatch permanently closes the session. Parse failures map to abort. Each fresh attempt requires a new approval. Repeated requests at different positions get the same answer. The result field confers no authority. The result assembler remains responsible for returned chunks and signatures.
 
 ## What reviewers must challenge
 
@@ -18,3 +18,7 @@ The first offer is SignTx. The reference then requires a fixed 27-request schedu
 ## Public compatibility test
 
 Use Lean 4.35.0 and python-bitcoinlib 0.12.2. Run `lean HandoffSpec.lean` and `python3 replay.py /path/to/fixture.json` from here. The script checks SHA-256 2caf3f698a8cf8f6f955ab3ba0911514e1e3e74750397227fed0488176627b88 before reading facts. The reference matched all 28 recorded outgoing messages including padding. This executable example checks neither the universal propositions nor the origin of approval. It is public author data. Keep independent tests separate under #231.
+
+### Second observation before review
+
+The first draft assumed that both outputs precede the two recipient prompts. A fresh emulator run with recipient first disproved that assumption. Run `python3 replay.py recipient-first.json` for the second public observation (SHA-256 f9870e01b3b4fb8bdba289b3f35953c2bffb74f0ed99349d6f0c23929279b80a). It uses the same #233 harness with shuffling disabled to force that order. Both confirm_output requests occur directly after the recipient and before the change request. The reference now selects only the appropriate sequence for each approved order. Freeze both fixtures at the reviewed revision. No independent review has been counted.

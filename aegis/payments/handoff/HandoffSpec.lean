@@ -68,9 +68,11 @@ open Request
 def previous : List Request :=
   [.metadata, .priorInput 0, .priorInput 1, .priorOutput 0, .priorOutput 1, .priorOutput 2]
 
-def schedule : List Request :=
-  [.input 0, .input 1, .output 0, .output 1, .confirmOutput, .confirmOutput, .confirmTotal,
-   .input 0] ++ previous ++ [.input 1] ++ previous ++
+def schedule (a : Approval) : List Request :=
+  [.input 0, .input 1, .output 0] ++
+  (if a.changeFirst then [.output 1, .confirmOutput, .confirmOutput]
+   else [.confirmOutput, .confirmOutput, .output 1]) ++
+  [.confirmTotal, .input 0] ++ previous ++ [.input 1] ++ previous ++
   [.input 0, .input 1, .output 0, .output 1, .input 0, .input 1]
 
 -- Input from a trusted, fail-closed parser. Result bytes remain available
@@ -91,7 +93,7 @@ inductive Phase where
 -- Only 'some' outputs cross the host boundary.
 def reference (a : Approval) : Phase → Event → Phase × Option Message
   | .start, .offer e b =>
-    if e = a.epoch ∧ b = a.start then (.waiting schedule, some b) else (.closed, none)
+    if e = a.epoch ∧ b = a.start then (.waiting (schedule a), some b) else (.closed, none)
   | .waiting (k :: ks), .ask e q _ =>
     if e = a.epoch ∧ k = q then (.pending k ks, none) else (.closed, none)
   | .pending k ks, .offer e b =>
