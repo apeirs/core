@@ -19,6 +19,12 @@ Adapting the open-source gatekeeping architecture from Google DeepMind's [`googl
 
 ---
 
+### Calibration against [#221](https://github.com/post-quantum-reserve/core/pull/221)
+
+Record the pilot at 94bd593 as **local export replay plus CI rebuild**. It isolates Lean 4.35.0 for the pinned upstream ISA model. Core retains its own toolchain. The same operator replayed the three theorem exports with leanchecker and con-ron in verified mode. GitHub Actions checked the Lean declarations and matched the object bytes. Neither result establishes independent approval of the intended specification, offline second-operator reproduction or the complete G2+ matrix.
+
+For the next payment proof, freeze the arithmetic reference, all transitive definitions, register convention and input/output relation outside the solution tree before proof generation. As a distinguishing control change an inclusive comparison to a strict one under the same declaration name. Require statement comparison to reject that change and require a separate equality witness. Report an unsupported checker as inconclusive for that check. Avoid modifying Core's toolchain or imposing the full matrix on this isolated experiment.
+
 ## 2. Normative Requirements
 
 ### 2.1 Strict Three-Tier Trusted Computing Base (TCB) & Import Isolation

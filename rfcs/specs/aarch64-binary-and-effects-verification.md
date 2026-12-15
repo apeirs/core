@@ -12,6 +12,12 @@ Source-level verification tools (`Charon + Aeneas`, Kani, and Rust ↔ Lean diff
 
 This specification defines a disciplined, reusable engineering profile—leveraging the `Apache-2.0` [`arm64-semantics`](https://github.com/google-deepmind/code-verification/tree/main/arm64-semantics) (`v0.80.0`) ISA semantics, pre-verified static runtime libraries (`VerifiedLibraries`), decompilation certificates (`ProofLib V2`), and effect-trace separation logic (`ProofLib/Effects`)—for verifying **small, single-threaded, offline static AArch64 Linux executables** down to raw loaded ELF bytes (`ElfRunsTo`).
 
+### Evidence from the [payment pilot #221](https://github.com/post-quantum-reserve/core/pull/221) at 94bd593
+
+The first payment result is a **routine proof**, below the whole-process B1 target. Lean checks a natural-number reference against a guarded UInt64 model, including invalid totals and both limits. Separately, under DeepMind's AArch64 ISA, Aegis.runImage constructs a loaded image for every valid input triple and proves a returning execution with the exact debit and fee and unchanged memory. A build script compares the Rust object symbol with those 12 bytes. Rust 1.90 and 1.91 produced the same routine bytes in local checks, while the complete objects differed.
+
+Retain the assumption that payment plus retained change fits the input until the caller is proved. Next cover that guard, both inclusive caps and errors in compiled code, then bounded frame I/O in a pinned static ELF. Record the digest and scope at every step. No full ELF, B1–B4 completion, Trezor comparison or signing assurance follows from the routine. Keep the treasury profile below separate from the single-payment track in [#217](https://github.com/post-quantum-reserve/core/issues/217). Full Signal replay is optional.
+
 ### 1.1 Eligible vs. Excluded Targets
 
 Because `arm64-semantics v0.80.0` models a single-threaded, statically linked user-mode AArch64 Linux process (476 instructions, 32 syscalls, local file/stream I/O, synchronous `SIGABRT`, and finite physical memory) and intentionally excludes threads, sockets, dynamic linking, and `vDSO`:
