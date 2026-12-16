@@ -20,6 +20,13 @@ run-name: "${{ (inputs.family || ((github.event_name == 'pull_request' || starts
 # The PR's code is never checked out into the working tree or run: the scripts
 # come from main, and the PR is read as Git objects. The model step gets only the
 # OpenRouter key, never a GitHub token.
+#
+# Workflow source: comment and dispatch runs use this file as it is on main. The
+# automatic pull_request run uses the file as it is on the PR branch, so a PR can
+# change what that run does. It is limited to branches in this repository: anyone
+# who can push one can already add a workflow that reads repository secrets, so
+# this trigger exposes nothing new. Fork PRs never take this path, and GitHub
+# gives fork pull_request runs no secrets.
 on:
   workflow_dispatch:
     inputs:

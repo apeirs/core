@@ -251,6 +251,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("!github.event.pull_request.draft", WORKFLOW)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", WORKFLOW)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n            family=meta', WORKFLOW)
+        # The automatic run executes the PR branch's copy of this file, so it must stay
+        # same-repository only, and the header must say so (DeepSeek pass on 08703f4).
+        self.assertIn("uses the file as it is on the PR branch", WORKFLOW)
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)
