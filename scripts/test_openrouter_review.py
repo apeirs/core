@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import check_review_passes as counter
 import openrouter_review as ds
@@ -82,7 +83,7 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(ds.only_family("openai/gpt-5", "deepseek"))
 
     def test_muse_ids_are_meta_only(self):
-        self.assertEqual(ds.resolve_model("", "meta"), "meta/muse-ember-1.1:free")
+        self.assertEqual(ds.resolve_model("", "meta"), "meta/muse-ember-1.1")
         self.assertEqual(ds.resolve_model("meta/muse-ember-1.1", "meta"), "meta/muse-ember-1.1")
         for bad in ("meta/llama-4-maverick", "deepseek/deepseek-v3.2", "meta/muse-ember-1.1:extended"):
             with self.assertRaises(SystemExit):
@@ -132,7 +133,7 @@ class ReasoningTests(unittest.TestCase):
     def test_default_model_is_a_single_family_deepseek_id(self):
         self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4.1-flash-1214")
         self.assertIn('model="${model:-deepseek/deepseek-v4.1-flash-1214}"', WORKFLOW)
-        self.assertIn("vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1:free'", WORKFLOW)
+        self.assertIn("vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1'", WORKFLOW)
         self.assertIn("default: high", WORKFLOW)
 
 
@@ -209,6 +210,55 @@ class PrepareTests(unittest.TestCase):
         base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
         ds.prepare("1", base, head, str(out))
         self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
+
+
+class RunawayTests(unittest.TestCase):
+    """Dec 16: 4 of 9 runs reasoned until the 200k cap with no answer; others finished."""
+
+    def run_review(self, finishes, family="deepseek", model="deepseek/deepseek-v4.1-flash-1214"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = self.out = Path(tmp.name)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "input.md").write_text("package")
+        replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
+                    "usage": {}, "choices": [{"finish_reason": f,
+                                              "message": {"content": "" if f == "length" else MODEL_OUT}}]}
+                   for i, f in enumerate(finishes)]
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(ds, "api", side_effect=replies) as api:
+            self.api = api
+            ds.review(family, str(out), "", "high", "github-actions[bot]", "https://x/1")
+        return api, (out / "review.md").read_text()
+
+    def test_runaway_is_retried_and_the_finished_attempt_is_posted(self):
+        api, body = self.run_review(["length", "stop"])
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("gen-1765890000-000001", body.splitlines()[0])
+        self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_muse_uses_the_paid_listing_and_counts_as_meta(self):
+        # The :free listing had no endpoints on Dec 16 (Gemini pass on 3203f78).
+        api, body = self.run_review(["stop"], "meta", "meta/muse-ember-1.1")
+        self.assertEqual(api.call_args.args[2]["model"], "meta/muse-ember-1.1")
+        self.assertNotIn("temperature", api.call_args.args[2])
+        self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").family, "meta")
+
+    def test_http_error_body_is_reported(self):
+        import io
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b'{"error":{"message":"unavailable for free"}}'))
+        with mock.patch.object(ds.urllib.request, "urlopen", side_effect=err), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit):
+            ds.api("POST", "/chat/completions", {})
+        self.assertIn("HTTP 404", stderr.getvalue())
+        self.assertIn("unavailable for free", stderr.getvalue())
+
+    def test_gives_up_after_every_attempt_runs_away(self):
+        with self.assertRaises(SystemExit):
+            self.run_review(["length"] * ds.ATTEMPTS)
+        self.assertEqual(self.api.call_count, ds.ATTEMPTS)
+        self.assertFalse((self.out / "review.md").exists())
 
 
 class DisclosureTests(unittest.TestCase):

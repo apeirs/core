@@ -4,9 +4,9 @@ run-name: "${{ (inputs.family || ((github.event_name == 'pull_request' || starts
 # One AI pass (AGENTS.md §1.7) from one model family on a PR's current head,
 # posted as a PR review by github-actions[bot]. Families (scripts/openrouter_review.py):
 #   deepseek  DeepSeek, default deepseek/deepseek-v4.1-flash-1214
-#   meta      Meta's Muse, default meta/muse-ember-1.1:free (repository variable
-#             MUSE_REVIEW_MODEL overrides it, e.g. meta/muse-ember-1.1 once the
-#             free listing ends)
+#   meta      Meta's Muse, default meta/muse-ember-1.1 (repository variable
+#             MUSE_REVIEW_MODEL overrides it; the :free listing had no endpoints
+#             on Dec 16, 2026)
 # Trigger it:
 #   - automatically (Muse only) when a same-repository PR into main is opened,
 #     reopened or marked ready for review, unless it is a draft. Not on every push:
@@ -94,7 +94,7 @@ jobs:
           FAMILY_INPUT: ${{ inputs.family }}
           MODEL_INPUT: ${{ inputs.model }}
           EFFORT_INPUT: ${{ inputs.effort }}
-          MUSE_MODEL: ${{ vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1:free' }}
+          MUSE_MODEL: ${{ vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1' }}
           COMMENT: ${{ github.event.comment.body }}
         shell: bash
         run: |
