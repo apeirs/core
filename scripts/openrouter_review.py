@@ -253,9 +253,10 @@ def clean_review(text: str) -> str:
     text = "\n".join(lines).strip()
     if not counter.VERDICT_LINE.search(text):
         raise ValueError("model output has no 'Verdict: APPROVE|COMMENT|REQUEST CHANGES' line")
-    for section in ("### Findings", "### Learning assessment"):
-        if section not in text:
-            raise ValueError(f"model output has no '{section}' section")
+    for section in ("Findings", "Learning assessment"):
+        # Any heading level, case or spacing: a heading variant must not discard a paid review.
+        if not re.search(r"(?mi)^#{1,6}\s*\**\s*" + section.replace(" ", r"\s+") + r"\b", text):
+            raise ValueError(f"model output has no '### {section}' section")
     return text
 
 

@@ -80,6 +80,11 @@ class AssembleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.body(MODEL_OUT.replace("### Learning assessment\n- z\n", ""))
 
+    def test_heading_variants_are_accepted(self):
+        for heading in ("### Learning Assessment", "###  learning assessment", "## **Learning assessment**"):
+            body = self.body(MODEL_OUT.replace("### Learning assessment", heading))
+            self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").verdict, "COMMENT")
+
     def test_prompt_asks_for_the_learning_assessment(self):
         self.assertIn("### Learning assessment", ds.SYSTEM_PROMPT)
         self.assertIn("LESSONS.md", ds.SYSTEM_PROMPT)
@@ -315,6 +320,15 @@ class WorkflowTests(unittest.TestCase):
         # The automatic run executes the PR branch's copy of this file, so it must stay
         # same-repository only, and the header must say so (DeepSeek pass on 08703f4).
         self.assertIn("uses the file as it is on the PR branch", WORKFLOW)
+
+    def test_automatic_run_skips_when_the_pr_changes_the_reviewer(self):
+        # The PR branch's workflow runs main's script; a PR changing either can skew
+        # (DeepSeek pass on 90d8f58). Every later step must honour the skip.
+        skew = WORKFLOW.split("- name: Skip an automatic run whose PR changes the review workflow or script", 1)[1]
+        self.assertIn("if: github.event_name == 'pull_request'", skew.split("- name:", 1)[0])
+        self.assertIn(".github/workflows/openrouter-review.yml scripts/openrouter_review.py", skew)
+        for step in skew.split("      - name: ")[1:]:
+            self.assertIn("steps.skew.outputs.skip != 'true'", step.split("\n        run:", 1)[0], step[:60])
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)

@@ -150,12 +150,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The automatic run uses the PR branch's copy of this file but main's script.
+      # If the PR changes either, they may not fit together (as on the PR that added
+      # this trigger), so skip; a /muse-review comment after merge, or before it via
+      # main's copies, reviews it consistently.
+      - name: Skip an automatic run whose PR changes the review workflow or script
+        id: skew
+        if: github.event_name == 'pull_request'
+        env:
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          if ! git diff --quiet "$(git merge-base HEAD "$SHA")" "$SHA" -- \
+              .github/workflows/openrouter-review.yml scripts/openrouter_review.py; then
+            echo "::notice::This PR changes the review workflow or script, so the automatic run is skipped. Comment /muse-review to review it with main's copies."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check the PR's AI disclosures
+        if: steps.skew.outputs.skip != 'true'
         env:
           FAMILY: ${{ steps.resolve.outputs.family }}
         run: python3 -I scripts/openrouter_review.py disclosures "$FAMILY" "$RUNNER_TEMP/pr-body.txt" "$RUNNER_TEMP/pr-commits.txt"
 
       - name: Build the review input from pinned Git objects
+        if: steps.skew.outputs.skip != 'true'
         env:
           PR: ${{ steps.resolve.outputs.pr }}
           SHA: ${{ steps.resolve.outputs.sha }}
@@ -173,6 +195,7 @@ jobs:
           fi
 
       - name: Ask the model through OpenRouter
+        if: steps.skew.outputs.skip != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           FAMILY: ${{ steps.resolve.outputs.family }}
@@ -182,7 +205,7 @@ jobs:
         run: python3 -I scripts/openrouter_review.py review "$FAMILY" "$RUNNER_TEMP/review" "$MODEL" "$EFFORT" "github-actions[bot]" "$RUN_URL"
 
       - name: Show the review in the job summary
-        if: always()
+        if: always() && steps.skew.outputs.skip != 'true'
         run: |
           for f in review.md raw.md; do
             if [[ -f "$RUNNER_TEMP/review/$f" ]]; then
@@ -192,7 +215,7 @@ jobs:
           done
 
       - name: Post the review on the PR head it covers
-        if: github.event_name != 'workflow_dispatch' || inputs.post
+        if: steps.skew.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.post)
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.resolve.outputs.pr }}
