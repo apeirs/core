@@ -5,6 +5,7 @@ deepseek_review.py itself: a posted review must count as exactly one DeepSeek pa
 """
 
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -200,6 +201,21 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(api.call_count, 2)
         self.assertIn("gen-1765890000-000001", body.splitlines()[0])
         self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_a_cut_off_reply_is_retried(self):
+        good = {"id": "gen-1765890000-000009", "model": "deepseek/deepseek-v4.1-flash-1214", "usage": {},
+                "choices": [{"finish_reason": "stop", "message": {"content": MODEL_OUT}}]}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "input.md").write_text("package")
+        cut = json.JSONDecodeError("Expecting value", "\n" * 70, 70)
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(ds, "api", side_effect=[cut, OSError("reset"), good]) as api:
+            ds.review(str(out), "", "high", "github-actions[bot]", "https://x/1")
+        self.assertEqual(api.call_count, 3)
+        self.assertIn("gen-1765890000-000009", (out / "review.md").read_text())
 
     def test_gives_up_after_every_attempt_runs_away(self):
         with self.assertRaises(SystemExit):
