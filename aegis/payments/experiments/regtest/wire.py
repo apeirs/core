@@ -113,7 +113,7 @@ def decode(raw: bytes, skip: tuple[int, ...] = ()) -> dict[int, int | bytes]:
         key, offset = _decode_varint(raw, offset)
         field_number = key >> 3
         wire_type = key & 0x07
-        if field_number < 1 or wire_type not in (0, 2):
+        if not (1 <= field_number <= _MAX_FIELD_NUMBER) or wire_type not in (0, 2):
             raise ValueError("invalid protobuf field number or unsupported wire type")
 
         if wire_type == 0:

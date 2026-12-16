@@ -21,8 +21,11 @@ class Decision:
         require(self.status in ('match', 'hold', 'reject'), 'decision')
         if self.status == 'match':
             require(type(self.approved) is bytes and self.approved, 'missing approved bytes')
+            require(type(self.fee) is int and self.fee >= 0 and
+                    type(self.debit) is int and self.debit > 0, 'missing matched amounts')
         else:
             require(self.approved is None, 'approval on refusal')
+            require(self.fee is None and self.debit is None, 'amounts on refusal')
 
     def before_sign(self, candidate):
         require(self.status == 'match', self.reason)

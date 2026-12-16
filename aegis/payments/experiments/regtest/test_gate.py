@@ -199,7 +199,7 @@ class Gate(unittest.TestCase):
         self.fail('fixture has no TxAck')
 
     def test_wire_bounds(self):
-        for raw in ('088000', '08010802', '0a02ff', '00ff'):
+        for raw in ('088000', '08010802', '0a02ff', '00ff', '808080801000'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode(bytes.fromhex(raw))
         for raw in (bytes(64), b'?##'+bytes(2)+(4097).to_bytes(4,'big')+bytes(55)):
@@ -213,26 +213,41 @@ class Gate(unittest.TestCase):
 
     def test_sign_requires_matching_decision(self):
         from adapter import sign
-        from policy import Decision
 
         called = False
 
         def forbidden_call(*_args):
             nonlocal called
             called = True
-            raise AssertionError('call must not run when Decision gate refuses')
+            raise AssertionError('call must not run when pre_sign gate refuses')
 
-        funding = bytes.fromhex(self.r['funding'])
-        match_decision = self.assess()
-        for bad_decision, cand in [
-            (self.approved, self.approved),
-            (Decision('hold', 'missing evidence'), self.approved),
-            (Decision('reject', 'policy violation'), self.approved),
-            (match_decision, flip(self.approved, -1)),
+        (h, raw_prev), = self.prev.items()
+        for kwargs in [
+            dict(instruction=None),
+            dict(descriptor=None),
+            dict(previous={}),
+            dict(instruction={**self.intent, 'fee_cap': 999}),
+            dict(instruction={**self.intent, 'change_index': 2}),
+            dict(candidate=flip(self.approved, -1)),
+            dict(candidate=self.signed),
+            dict(previous={h: flip(raw_prev, -1)}),
         ]:
+            args = dict(instruction=self.intent, descriptor=self.desc,
+                        previous=self.prev, candidate=self.approved)
+            args.update(kwargs)
             with self.assertRaises(ValueError):
-                sign(forbidden_call, bad_decision, cand, funding, self.intent)
+                sign(forbidden_call, **args)
         self.assertFalse(called)
+
+        seen = []
+
+        def stop_after_header(kind, body, _rec):
+            seen.append((kind, body))
+            return 0, b''
+
+        with self.assertRaisesRegex(ValueError, 'expected request'):
+            sign(stop_after_header, self.intent, self.desc, self.prev, self.approved)
+        self.assertEqual([k for k, _ in seen], [15])
 
 
 if __name__ == '__main__':

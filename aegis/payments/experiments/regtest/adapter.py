@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from embit.hashes import double_sha256
 from embit.networks import NETWORKS
-from policy import Decision
 from verify import BASE, NETWORK, parse, pre_sign, post_sign, require
 from wire import build_tx_table, decode, receive
 
@@ -53,10 +52,12 @@ class Exchange:
         return self.rows[key]
 
 
-def sign(call, decision, candidate, funding, intent):
-    require(isinstance(decision, Decision), 'decision required')
+def sign(call, instruction, descriptor, previous, candidate):
+    decision = pre_sign(instruction, descriptor, previous, candidate)
     approved = decision.before_sign(candidate)
-    x = Exchange(approved,funding,intent)
+    tx = parse(approved)
+    funding = previous[tx.vin[0].txid[::-1]]
+    x = Exchange(approved,funding,instruction)
     recording = []
     kind, data = 15,x.header
     while not x.done:

@@ -1,4 +1,12 @@
-"""Optional test peer. Disposable local T2T1 only. No hardware discovery."""
+"""Optional test peer. Disposable local T2T1 only. No hardware discovery.
+
+Interacts with an externally supplied emulator binary strictly over public binary
+interfaces (CONSTITUTION.md §3.1): standard MicroPython unix-port CLI flags
+(-O0 -X heapsize=20M -m main), documented TREZOR_PROFILE_DIR / TREZOR_UDP_IP /
+TREZOR_UDP_PORT environment variables with loopback normal/debug UDP ports
+(23941/23942), and public Trezor v2.10.0 protobuf message and field IDs encoded
+via wire.py.
+"""
 from contextlib import contextmanager
 import hashlib
 import os

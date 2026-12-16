@@ -16,10 +16,20 @@ class PaymentPolicy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 policy.Decision(status, 'blocked', b'proposal')
             with self.assertRaises(ValueError):
+                policy.Decision(status, 'blocked', None, 0, None)
+            with self.assertRaises(ValueError):
+                policy.Decision(status, 'blocked', None, None, 0)
+            with self.assertRaises(ValueError):
+                policy.Decision(status, 'blocked', None, 0, 0)
+            with self.assertRaises(ValueError):
                 policy.Decision(status, 'blocked').before_sign(b'proposal')
         with self.assertRaises(ValueError):
             policy.Decision('match', 'empty')
-        match = policy.Decision('match', 'checked', b'approved')
+        with self.assertRaises(ValueError):
+            policy.Decision('match', 'missing amounts', b'approved')
+        with self.assertRaises(ValueError):
+            policy.Decision('match', 'zero debit', b'approved', 0, 0)
+        match = policy.Decision('match', 'checked', b'approved', 10, 47)
         self.assertEqual(match.before_sign(b'approved'), b'approved')
         with self.assertRaises(ValueError):
             match.before_sign(b'changed')
@@ -42,3 +52,23 @@ class PaymentPolicy(unittest.TestCase):
                 policy.check_totals({**intent, **change}, 100, 53)
         with self.assertRaises(ValueError):
             policy.check_totals(intent, 89, 53)
+
+    def test_aegis_lean_files_have_no_forbidden_constructs(self):
+        import sys
+        lint_spec = importlib.util.spec_from_file_location(
+            'repo_lint_aegis_check', ROOT / 'scripts/repo_lint.py')
+        repo_lint = importlib.util.module_from_spec(lint_spec)
+        sys.modules[lint_spec.name] = repo_lint
+        lint_spec.loader.exec_module(repo_lint)
+        lean_files = sorted((ROOT / 'aegis').rglob('*.lean'))
+        self.assertTrue(lean_files)
+        for path in lean_files:
+            rel = path.relative_to(ROOT).as_posix()
+            self.assertEqual(
+                repo_lint.run_rule_on_text('L005', rel, path.read_text(encoding='utf-8')),
+                [],
+                rel,
+            )
+        self.assertTrue(
+            repo_lint.run_rule_on_text('L005', 'aegis/bad.lean', 'theorem t : True := by sorry')
+        )

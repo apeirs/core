@@ -89,7 +89,7 @@ def trial(rpc, call, case):
     proposal_raw = proposal.serialize()
     decision = pre_sign(intent, descriptor, evidence, proposal_raw)
     approved = decision.before_sign(proposal_raw)
-    signed,packets = sign(call,decision,proposal_raw,bytes.fromhex(prevhex),intent)
+    signed,packets = sign(call,intent,descriptor,evidence,proposal_raw)
     # Check the originally approved bytes before consulting the session recording.
     tx = post_sign(approved, evidence, signed)
     record = dict(instruction=intent, descriptor=descriptor, account=account, funding=prevhex, funding_block=block, change_index=index,
