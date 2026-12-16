@@ -25,8 +25,10 @@ What stays outside, as obligations of the code that builds the inputs:
   mismatch response (§7).
 
 Only P2WPKH (BIP84) and P2TR key-path (BIP86) accounts are supported, as in the
-first release (§4.1). Amounts are satoshis as `Nat`. Every amount the rules add
-is first bounded by `maxMoney`, so a `u64` implementation cannot overflow.
+first release (§4.1). Amounts are satoshis as `Nat`, which cannot overflow. The
+rules add amounts before comparing the totals with `maxMoney`, so a `u64`
+implementation must use checked addition and treat an overflow like a total
+above `maxMoney` (REJECT).
 -/
 namespace Aegis.Checker
 
@@ -173,8 +175,11 @@ structure Payee where
   enrolledAt : Nat
   /-- Cooling-off length in seconds; zero when waived. -/
   coolingOff : Nat
-  /-- Per-payee cap on the total paid to this payee in one transaction. -/
+  /-- Per-payee caps on the total paid to this payee: in one transaction, and
+  in the rolling 24 hours and 30 days including this transaction (§5.2). -/
   cap : Option Nat
+  dayCap : Option Nat
+  monthCap : Option Nat
 
 /-- An earlier approval, counted in the rolling caps (§5.2). -/
 structure Approval where
@@ -183,6 +188,8 @@ structure Approval where
   debit : Nat
   /-- One of its inputs is confirmed spent by a different transaction. -/
   voided : Bool
+  /-- Total paid to each payee, by payee name. -/
+  paid : List (String × Nat)
 
 structure Rules where
   feeRateCap : Nat
@@ -197,8 +204,14 @@ structure ChainState where
   syncedAt : Nat
   /-- Funding outputs from the phone's own chain source (§5.5). -/
   utxos : List (OutPoint × TxOut)
-  /-- Scripts in chain history or in the phone's earlier approvals. -/
+  /-- Scripts in chain history. -/
   used : List Bytes
+  /-- Change and self scripts the phone reserved when the owner confirmed an
+  approval, with that approval's unsigned txid (§5.3). -/
+  reserved : List (Bytes × Bytes)
+  /-- Verified confirmations of funding outputs, where the chain source knows
+  them (§5.2, relative timelocks). -/
+  confirmations : List (OutPoint × Nat)
 
 structure Context where
   now : Nat
@@ -207,6 +220,9 @@ structure Context where
   rules : Rules
   history : List Approval
   chain : ChainState
+  /-- An amount the owner entered on the phone, or scanned from a BIP 21
+  request, for the named payee (§5.2). -/
+  intended : Option (String × Nat)
 
 /-! ## Findings and decision -/
 
@@ -258,7 +274,13 @@ inductive Finding where
   | versionNotTwo
   | locktimeNotAllowed
   | relativeTimelock (o : OutPoint)
+  | relativeLockAge (o : OutPoint)
   | rbfNotAllowed
+  -- Added with spec v0.2 revisions (REJECT)
+  | dustOutput (s : Bytes)
+  | intendedAmountMismatch (name : String)
+  | payeeDayCapExceeded (name : String)
+  | payeeMonthCapExceeded (name : String)
   deriving DecidableEq, Repr
 
 def Finding.severity : Finding → Decision
@@ -267,7 +289,7 @@ def Finding.severity : Finding → Decision
   | .globalKeyNotAllowed _ | .inputKeyNotAllowed _ _ | .outputKeyNotAllowed _ _
   | .fundingMissing _ | .inputNotOwned _
   | .splitChange | .payeeCoolingOff _
-  | .versionNotTwo | .locktimeNotAllowed | .rbfNotAllowed => .hold
+  | .versionNotTwo | .locktimeNotAllowed | .relativeLockAge _ | .rbfNotAllowed => .hold
   | _ => .reject
 
 /-- §5.6: a definite violation takes precedence over missing evidence, and
@@ -374,6 +396,29 @@ def sighashAllowed (a : Account) : Option Nat → Bool
 def relativeLock (seq : Nat) : Bool :=
   decide (seq < 0x80000000) && decide (seq % 0x10000 ≠ 0)
 
+/-- BIP 68 type flag (bit 22): the lock counts time, not blocks. -/
+def timeBased (seq : Nat) : Bool := seq / 0x400000 % 2 == 1
+
+/-- §5.2: no relative lock, or a block-based one no greater than the input's
+verified confirmations (BIP 326 anti-fee-sniping). -/
+def relativeLockSatisfied (ctx : Context) (i : Input) : Bool :=
+  !relativeLock i.sequence ||
+  (!timeBased i.sequence &&
+    match ctx.chain.confirmations.lookup i.prevout with
+    | some c => decide (i.sequence % 0x10000 ≤ c)
+    | none => false)
+
+/-- REJECT for a time-based or unmatured lock, HOLD when the input's
+confirmations are unknown. -/
+def relativeLockFindings (ctx : Context) (i : Input) : List Finding :=
+  if relativeLock i.sequence then
+    if timeBased i.sequence then [.relativeTimelock i.prevout]
+    else
+      match ctx.chain.confirmations.lookup i.prevout with
+      | some c => need (decide (i.sequence % 0x10000 ≤ c)) (.relativeTimelock i.prevout)
+      | none => [.relativeLockAge i.prevout]
+  else []
+
 def inputFindings (ctx : Context) (p : Psbt) (i : Input) : List Finding :=
   let a := ctx.account
   fundingFindings ctx i ++
@@ -388,9 +433,18 @@ def inputFindings (ctx : Context) (p : Psbt) (i : Input) : List Finding :=
          (.inputDerivationMismatch i.prevout)) ++
   (i.keys.filter (fun k => !inputKeyAllowed a p.psbtVersion k)).map (.inputKeyNotAllowed i.prevout) ++
   need (sighashAllowed a i.sighash) (.sighashNotAllowed i.prevout) ++
-  need (!relativeLock i.sequence) (.relativeTimelock i.prevout)
+  relativeLockFindings ctx i
 
 /-! ## Outputs (§5.1#4, §5.1#6) -/
+
+/-- Bitcoin Core's dust threshold at the default 3 sat/vB dust relay fee (§5.1#1). -/
+def dustLimit : ScriptKind → Nat
+  | .p2pkh => 546
+  | .p2sh => 540
+  | .p2wpkh => 294
+  | .p2wsh | .p2tr => 330
+  | .opReturn | .other => 0
+
 
 inductive OutputClass where
   | payee (p : Payee)
@@ -403,8 +457,13 @@ def payeeOf (ctx : Context) (s : Bytes) : Option Payee :=
 
 /-- Unused: absent from chain history, the phone's earlier approvals and the
 scripts this transaction spends. -/
+def reservedElsewhere (ctx : Context) (p : Psbt) (s : Bytes) : Bool :=
+  ctx.chain.reserved.any (fun r => r.1 == s && r.2 != p.txid)
+
+/-- A reservation made for this same unsigned txid still counts as unused, so a
+rescan or a later Gate check of the same transaction passes (§5.3). -/
 def fresh (ctx : Context) (p : Psbt) (s : Bytes) : Bool :=
-  !ctx.chain.used.contains s && !(spentScripts ctx p).contains s
+  !ctx.chain.used.contains s && !reservedElsewhere ctx p s && !(spentScripts ctx p).contains s
 
 def classify (ctx : Context) (p : Psbt) (o : Output) : OutputClass :=
   match payeeOf ctx o.txout.script with
@@ -446,6 +505,7 @@ def outputFindings (ctx : Context) (p : Psbt) (o : Output) : List Finding :=
   let a := ctx.account
   let owner := isChange ctx p o || isSelf ctx p o
   need (scriptKind s).standard (.nonStandardOutput s) ++
+  need (decide (dustLimit (scriptKind s) ≤ o.txout.value)) (.dustOutput s) ++
   (match classify ctx p o with
    | .payee e =>
        need (decide (ctx.now ≥ e.enrolledAt + e.coolingOff)) (.payeeCoolingOff e.name) ++
@@ -486,10 +546,16 @@ def nominalVsize (k : ScriptKind) (p : Psbt) : Nat :=
 def feeLimit (ctx : Context) (p : Psbt) : Nat :=
   min (ctx.rules.feeRateCap * nominalVsize ctx.account.kind p) ctx.rules.feeCap
 
+/-- Approvals still counted in a window of `len` seconds: not voided, not this
+same unsigned txid, and not yet expired. -/
+def counted (ctx : Context) (p : Psbt) (len : Nat) : List Approval :=
+  ctx.history.filter (fun h => !h.voided && h.txid != p.txid && decide (ctx.now < h.time + len))
+
 def windowTotal (ctx : Context) (p : Psbt) (len : Nat) : Nat :=
-  ((ctx.history.filter (fun h =>
-      !h.voided && h.txid != p.txid && decide (ctx.now < h.time + len))).map
-    Approval.debit).sum
+  ((counted ctx p len).map Approval.debit).sum
+
+def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
+  ((counted ctx p len).map (fun h => (h.paid.lookup e.name).getD 0)).sum
 
 def day : Nat := 86400
 
@@ -516,7 +582,13 @@ def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :
       need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30) ++
       (ctx.payees.filter (fun e => match e.cap with
           | some c => decide (c < paidTo p e)
-          | none => false)).map (fun e => .payeeCapExceeded e.name)
+          | none => false)).map (fun e => .payeeCapExceeded e.name) ++
+      (ctx.payees.filter (fun e => match e.dayCap with
+          | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e)
+          | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
+      (ctx.payees.filter (fun e => match e.monthCap with
+          | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e)
+          | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
     else [.outputsExceedInputs]
   else [.amountOutOfRange]
 
@@ -524,7 +596,7 @@ def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :
 
 def locktimeAllowed (ctx : Context) (lt : Nat) : Bool :=
   lt == 0 ||
-  (decide (lt < 500000000) && decide (ctx.chain.tip - 100 ≤ lt) && decide (lt ≤ ctx.chain.tip + 1))
+  (decide (lt < 500000000) && decide (ctx.chain.tip - 100 ≤ lt) && decide (lt ≤ ctx.chain.tip))
 
 def signalsRbf (p : Psbt) : Bool := p.inputs.any (fun i => decide (i.sequence < 0xfffffffe))
 
@@ -555,9 +627,20 @@ def duplicateFindings (p : Psbt) : List Finding :=
   ((ops.zip (List.range ops.length)).filter
     (fun x => (ops.take x.2).contains x.1)).map (fun x => .duplicateInput x.1)
 
+/-- §5.2 intended amount: when the owner entered one, the named payee must be
+enrolled and receive exactly that amount in this transaction. -/
+def intendedFindings (ctx : Context) (p : Psbt) : List Finding :=
+  match ctx.intended with
+  | none => []
+  | some (n, a) =>
+    match ctx.payees.find? (fun e => e.name == n) with
+    | some e => need (paidTo p e == a) (.intendedAmountMismatch n)
+    | none => [.intendedAmountMismatch n]
+
 /-- Every finding, in a fixed order. -/
 def findings (ctx : Context) (p : Psbt) : List Finding :=
   txFindings ctx p ++
+  intendedFindings ctx p ++
   duplicateFindings p ++
   p.inputs.flatMap (inputFindings ctx p) ++
   p.outputs.flatMap (outputFindings ctx p) ++
@@ -593,12 +676,14 @@ def RejectDominatesStmt : Prop :=
 
 /-- On MATCH every output is an enrolled payee, the one fresh change output on
 the internal chain inside the window, or a fresh self output in a transaction
-with no payee. -/
+with no payee. Fresh: not in chain history, not reserved by another approval,
+and not spent by this transaction. -/
 def MatchOutputsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched → ∀ o ∈ p.outputs,
     (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ e.enrolledAt + e.coolingOff ≤ ctx.now) ∨
     (∃ k ∈ ctx.account.keys, k.script = o.txout.script ∧ k.index < bound ctx.account k.chain ∧
-      o.txout.script ∉ ctx.chain.used ∧ o.txout.script ∉ spentScripts ctx p ∧
+      o.txout.script ∉ ctx.chain.used ∧ reservedElsewhere ctx p o.txout.script = false ∧
+      o.txout.script ∉ spentScripts ctx p ∧
       (k.chain = .internal ∨ ∀ o' ∈ p.outputs, payeeOf ctx o'.txout.script = none))
 
 /-- On MATCH every input is funded by established evidence that pays one of the
@@ -616,16 +701,27 @@ def MatchAmountsStmt : Prop :=
       sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∧
       windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∧
       windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c)
+      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c) ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c → payeeWindowTotal ctx p e day + paidTo p e ≤ c) ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
+        payeeWindowTotal ctx p e (30 * day) + paidTo p e ≤ c)
 
 /-- On MATCH the device-silent fields follow the rules: version 2, an allowed
-absolute locktime, no BIP 68 relative lock, at most one change output, and
+absolute locktime, any BIP 68 lock block-based and matured, at most one change output, and
 only `SIGHASH_ALL` (or `SIGHASH_DEFAULT` on P2TR). -/
 def MatchSilentFieldsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
     p.txVersion = 2 ∧ locktimeAllowed ctx p.locktime = true ∧
-    (∀ i ∈ p.inputs, relativeLock i.sequence = false ∧ sighashAllowed ctx.account i.sighash = true) ∧
+    (∀ i ∈ p.inputs, relativeLockSatisfied ctx i = true ∧ sighashAllowed ctx.account i.sighash = true) ∧
     (p.outputs.filter (isChange ctx p)).length ≤ 1 ∧
     (ctx.rules.allowRbf = false → signalsRbf p = false)
+
+/-- On MATCH every output is at or above its dust threshold, and an intended
+amount the owner entered is exactly what the named enrolled payee receives. -/
+def MatchPayeeAmountsStmt : Prop :=
+  ∀ ctx p, check ctx p = .matched →
+    (∀ o ∈ p.outputs, dustLimit (scriptKind o.txout.script) ≤ o.txout.value) ∧
+    (∀ n a, ctx.intended = some (n, a) →
+      ∃ e ∈ ctx.payees, e.name = n ∧ paidTo p e = a)
 
 end Aegis.Checker

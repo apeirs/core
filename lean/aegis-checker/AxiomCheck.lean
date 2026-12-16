@@ -5,6 +5,7 @@ import AegisChecker
 #print axioms Aegis.Checker.match_outputs
 #print axioms Aegis.Checker.match_amounts
 #print axioms Aegis.Checker.match_silent_fields
+#print axioms Aegis.Checker.match_payee_amounts
 #print axioms Aegis.Checker.Vectors.vsize_wpkh_1_2
 #print axioms Aegis.Checker.Vectors.vsize_tr_1_2
 #print axioms Aegis.Checker.Vectors.all_vectors_pass

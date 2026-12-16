@@ -261,6 +261,12 @@ packages:
         scope: decoded_psbt
         vector_samples: []
         status: verified
+      - id: aegis_match_payee_amounts
+        symbol: Aegis.Checker.match_payee_amounts
+        statement_def: Aegis.Checker.MatchPayeeAmountsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
       - id: aegis_vsize_wpkh_1_2
         symbol: Aegis.Checker.Vectors.vsize_wpkh_1_2
         source: lean/aegis-checker/AegisChecker/Vectors.lean

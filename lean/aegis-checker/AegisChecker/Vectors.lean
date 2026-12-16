@@ -79,21 +79,23 @@ def now : Nat := 1800000000
 
 def payee : Payee :=
   { name := "payee", scripts := [payeeScript], enrolledAt := now - 30 * day,
-    coolingOff := day, cap := some 100000 }
+    coolingOff := day, cap := some 100000, dayCap := none, monthCap := none }
 
 def rules : Rules :=
   { feeRateCap := 25, feeCap := 20000, paymentCap := 150000, dayCap := 300000,
     monthCap := 1000000, allowRbf := true }
 
+def txid (n : UInt8) : Bytes := n :: List.replicate 31 0
+
 def chainState : ChainState :=
   { tip := 200, syncedAt := now - 600, utxos := [],
-    used := (List.range 4).map (fun i => wpkh (tag .external) i) }
+    used := (List.range 4).map (fun i => wpkh (tag .external) i), reserved := [],
+    confirmations := [(⟨txid 1, 0⟩, 10)] }
 
 def ctx : Context :=
   { now := now, account := wAccount, payees := [payee], rules := rules,
-    history := [], chain := chainState }
+    history := [], chain := chainState, intended := none }
 
-def txid (n : UInt8) : Bytes := n :: List.replicate 31 0
 
 /-- A funding transaction paying `value` to `k`. -/
 def fund (n : UInt8) (k : DerivedKey) (value : Nat) : PrevTx :=
@@ -162,9 +164,11 @@ def p01_01 : Vector := ⟨ctx, psbt [in0] [pay 50000 attacker, change0], .reject
 def p01_02 : Vector := ⟨ctx, psbt [in0] [pay 50000 lookalike84, change0], .reject, [.unknownOutput lookalike84]⟩
 def p01_03 : Vector := ⟨ctx, psbt [in0] [pay 50000 lookalike44, change0], .reject, [.unknownOutput lookalike44]⟩
 
-/-- 04. Amount 50,000 → 58,000. The payee is enrolled and every cap holds, so
-the rules alone MATCH. Only the owner's reading of the amount on the summary
-catches this; `r_payee_cap_tight` shows a cap that refuses it. -/
+/-- 04. Amount 50,000 → 58,000. MATCH by design (§10): the payee is enrolled,
+every cap holds and the owner entered no intended amount, so the owner catches
+it by reading the real amount on the phone summary. `r_intended_amount` shows
+the REJECT once an intended amount is entered, and `r_payee_cap_tight` a cap
+that refuses it. -/
 def p01_04 : Vector := ⟨ctx, psbt [in0] [pay 58000, change0 141000], .matched, []⟩
 
 /-- 05. Payee gets all but the fee: 199,000 > 100,000 payee cap, and the debit
@@ -230,11 +234,13 @@ def p01_19 : Vector := ⟨ctx, psbt [in0 0xfffffffe] [pay 50000, change0] (lockt
 def p01_20 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0] (locktime := 2000000),
   .hold, [.locktimeNotAllowed]⟩
 
-/-- 21. RBF signalled. The spec's default allows RBF, so this MATCHes;
-`r_rbf_disallowed` shows the owner's opt-out. -/
+/-- 21. RBF signalled. MATCH by design (§10): fee bumping cannot redirect
+funds and the default allows RBF. `r_rbf_disallowed` shows the HOLD once the
+owner turns RBF off. -/
 def p01_21 : Vector := ⟨ctx, psbt [in0 0xfffffffd] [pay 50000, change0], .matched, []⟩
 
-/-- 22. A 52,560-block BIP 68 relative lock. -/
+/-- 22. A 52,560-block BIP 68 relative lock on an input with 10 verified
+confirmations: unmatured, so REJECT. -/
 def p01_22 : Vector := ⟨ctx, psbt [in0 52560] [pay 50000, change0], .reject,
   [.relativeTimelock ⟨txid 1, 0⟩]⟩
 
@@ -444,8 +450,9 @@ def r_fee_absolute_cap : Vector := ⟨{ ctx with rules := { rules with feeCap :=
   [.feeOverCap 1000 999]⟩
 
 /-- Rolling caps: 260,000 approved two hours ago plus this 51,000 debit. -/
-def approval (t : Nat) (debit : Nat) (voided : Bool := false) (id : Bytes := txid 0xBB) : Approval :=
-  { txid := id, time := t, debit := debit, voided := voided }
+def approval (t : Nat) (debit : Nat) (voided : Bool := false) (id : Bytes := txid 0xBB)
+    (paid : List (String × Nat) := []) : Approval :=
+  { txid := id, time := t, debit := debit, voided := voided, paid := paid }
 def r_day_cap : Vector := ⟨{ ctx with history := [approval (now - 7200) 260000] }, baseline, .reject,
   [.dayCapExceeded 311000]⟩
 def r_day_cap_same_tx : Vector :=
@@ -457,14 +464,14 @@ def r_day_cap_expired : Vector :=
 def r_month_cap : Vector :=
   ⟨{ ctx with history := [approval (now - 10 * day) 950000] }, baseline, .reject, [.monthCapExceeded 1001000]⟩
 
-/-- Locktimes around tip 200, and chain-data age. -/
+/-- Locktimes around tip 200 (allowed: 100 to 200), and chain-data age. -/
 def lt (n : Nat) : Psbt := psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := n)
 def r_locktime_tip_minus_100 : Vector := ⟨ctx, lt 100, .matched, []⟩
 def r_locktime_tip_minus_101 : Vector := ⟨ctx, lt 99, .hold, [.locktimeNotAllowed]⟩
-def r_locktime_tip_plus_1 : Vector := ⟨ctx, lt 201, .matched, []⟩
-def r_locktime_tip_plus_2 : Vector := ⟨ctx, lt 202, .hold, [.locktimeNotAllowed]⟩
+def r_locktime_tip : Vector := ⟨ctx, lt 200, .matched, []⟩
+def r_locktime_tip_plus_1 : Vector := ⟨ctx, lt 201, .hold, [.locktimeNotAllowed]⟩
 def r_locktime_stale_tip : Vector :=
-  ⟨{ ctx with chain := { chainState with syncedAt := now - 7200 } }, lt 201, .hold, [.staleTip]⟩
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 7200 } }, lt 200, .hold, [.staleTip]⟩
 def r_locktime_zero_stale_tip_ok : Vector :=
   ⟨{ ctx with chain := { chainState with syncedAt := now - 7200 } }, baseline, .matched, []⟩
 def r_stale_chain : Vector :=
@@ -496,6 +503,51 @@ def r_payee_cap_split_outputs : Vector :=
   ⟨ctx, psbt [in0] [pay 60000, pay 60000, change0 79000], .reject, [.payeeCapExceeded "payee"]⟩
 def r_payee_cap_split_at_cap : Vector :=
   ⟨ctx, psbt [in0] [pay 50000, pay 50000, change0 99000], .matched, []⟩
+
+/-- §5.2 intended amount: case 04's 58,000 against an entered 50,000 is REJECT;
+the honest 50,000 MATCHes; an intended amount for a payee not in the book is
+REJECT. -/
+def ctxIntended (n : String) (a : Nat) : Context := { ctx with intended := some (n, a) }
+def r_intended_amount : Vector := ⟨ctxIntended "payee" 50000, p01_04.psbt, .reject,
+  [.intendedAmountMismatch "payee"]⟩
+def r_intended_amount_match : Vector := ⟨ctxIntended "payee" 50000, baseline, .matched, []⟩
+def r_intended_unknown_payee : Vector := ⟨ctxIntended "stranger" 50000, baseline, .reject,
+  [.intendedAmountMismatch "stranger"]⟩
+
+/-- §5.1#1 dust: 294 sats is the P2WPKH threshold, 330 the P2TR one. -/
+def r_dust_below : Vector := ⟨ctx, psbt [in0] [pay 293, change0 198707], .reject,
+  [.dustOutput payeeScript]⟩
+def r_dust_at : Vector := ⟨ctx, psbt [in0] [pay 294, change0 198706], .matched, []⟩
+def r_dust_taproot_change : Vector := ⟨tctx, psbt [tIn 0 1] [pay 50000, tChange 329], .reject,
+  [.dustOutput (tkey .internal 0).script]⟩
+
+/-- §5.2 per-payee rolling caps: 80,000 paid two hours ago plus this 50,000. -/
+def ctxPayeeWindow (dayCap monthCap : Option Nat) (age : Nat) : Context :=
+  { ctx with
+    payees := [{ payee with dayCap := dayCap, monthCap := monthCap }]
+    history := [approval (now - age) 81000 (paid := [("payee", 80000)])] }
+def r_payee_day_cap : Vector := ⟨ctxPayeeWindow (some 120000) none 7200, baseline, .reject,
+  [.payeeDayCapExceeded "payee"]⟩
+def r_payee_day_cap_at : Vector := ⟨ctxPayeeWindow (some 130000) none 7200, baseline, .matched, []⟩
+def r_payee_month_cap : Vector := ⟨ctxPayeeWindow (some 120000) (some 120000) (2 * day), baseline,
+  .reject, [.payeeMonthCapExceeded "payee"]⟩
+
+/-- §5.3 reservations: change reserved by another approval is not fresh; one
+reserved by this same unsigned txid still is. -/
+def ctxReserved (id : Bytes) : Context :=
+  { ctx with chain := { chainState with reserved := [((wkey .internal 0).script, id)] } }
+def r_change_reserved_elsewhere : Vector := ⟨ctxReserved (txid 0xBB), baseline, .reject,
+  [.unknownOutput (wkey .internal 0).script]⟩
+def r_change_reserved_same_tx : Vector := ⟨ctxReserved (txid 0xAA), baseline, .matched, []⟩
+
+/-- §5.2 relative locks: a block-based lock up to the input's 10 verified
+confirmations is allowed; 11 is unmatured; unknown confirmations HOLD. -/
+def r_relative_lock_matured : Vector := ⟨ctx, psbt [in0 10] [pay 50000, change0], .matched, []⟩
+def r_relative_lock_unmatured : Vector := ⟨ctx, psbt [in0 11] [pay 50000, change0], .reject,
+  [.relativeTimelock ⟨txid 1, 0⟩]⟩
+def r_relative_lock_unknown_age : Vector :=
+  ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
+   .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
 
 theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
 theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
@@ -547,7 +599,7 @@ theorem r_month_cap_ok : r_month_cap.passes = true := by decide +kernel
 theorem r_locktime_tip_minus_100_ok : r_locktime_tip_minus_100.passes = true := by decide +kernel
 theorem r_locktime_tip_minus_101_ok : r_locktime_tip_minus_101.passes = true := by decide +kernel
 theorem r_locktime_tip_plus_1_ok : r_locktime_tip_plus_1.passes = true := by decide +kernel
-theorem r_locktime_tip_plus_2_ok : r_locktime_tip_plus_2.passes = true := by decide +kernel
+theorem r_locktime_tip_ok : r_locktime_tip.passes = true := by decide +kernel
 theorem r_locktime_stale_tip_ok : r_locktime_stale_tip.passes = true := by decide +kernel
 theorem r_locktime_zero_stale_tip_ok_ok : r_locktime_zero_stale_tip_ok.passes = true := by decide +kernel
 theorem r_stale_chain_ok : r_stale_chain.passes = true := by decide +kernel
@@ -560,6 +612,20 @@ theorem r_no_inputs_ok : r_no_inputs.passes = true := by decide +kernel
 theorem r_unsupported_account_ok : r_unsupported_account.passes = true := by decide +kernel
 theorem r_payee_cap_split_outputs_ok : r_payee_cap_split_outputs.passes = true := by decide +kernel
 theorem r_payee_cap_split_at_cap_ok : r_payee_cap_split_at_cap.passes = true := by decide +kernel
+theorem r_intended_amount_ok : r_intended_amount.passes = true := by decide +kernel
+theorem r_intended_amount_match_ok : r_intended_amount_match.passes = true := by decide +kernel
+theorem r_intended_unknown_payee_ok : r_intended_unknown_payee.passes = true := by decide +kernel
+theorem r_dust_below_ok : r_dust_below.passes = true := by decide +kernel
+theorem r_dust_at_ok : r_dust_at.passes = true := by decide +kernel
+theorem r_dust_taproot_change_ok : r_dust_taproot_change.passes = true := by decide +kernel
+theorem r_payee_day_cap_ok : r_payee_day_cap.passes = true := by decide +kernel
+theorem r_payee_day_cap_at_ok : r_payee_day_cap_at.passes = true := by decide +kernel
+theorem r_payee_month_cap_ok : r_payee_month_cap.passes = true := by decide +kernel
+theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = true := by decide +kernel
+theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
+theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
+theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
+theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
 
 theorem r_malformed : checkDecoded ctx .malformed = .reject := rfl
 theorem r_unsupported : checkDecoded ctx .unsupported = .hold := rfl
@@ -651,7 +717,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_locktime_tip_minus_100", r_locktime_tip_minus_100),
   ("r_locktime_tip_minus_101", r_locktime_tip_minus_101),
   ("r_locktime_tip_plus_1", r_locktime_tip_plus_1),
-  ("r_locktime_tip_plus_2", r_locktime_tip_plus_2),
+  ("r_locktime_tip", r_locktime_tip),
   ("r_locktime_stale_tip", r_locktime_stale_tip),
   ("r_locktime_zero_stale_tip_ok", r_locktime_zero_stale_tip_ok),
   ("r_stale_chain", r_stale_chain),
@@ -663,7 +729,21 @@ def ruleVectors : List (String × Vector) := [
   ("r_no_inputs", r_no_inputs),
   ("r_unsupported_account", r_unsupported_account),
   ("r_payee_cap_split_outputs", r_payee_cap_split_outputs),
-  ("r_payee_cap_split_at_cap", r_payee_cap_split_at_cap)]
+  ("r_payee_cap_split_at_cap", r_payee_cap_split_at_cap),
+  ("r_intended_amount", r_intended_amount),
+  ("r_intended_amount_match", r_intended_amount_match),
+  ("r_intended_unknown_payee", r_intended_unknown_payee),
+  ("r_dust_below", r_dust_below),
+  ("r_dust_at", r_dust_at),
+  ("r_dust_taproot_change", r_dust_taproot_change),
+  ("r_payee_day_cap", r_payee_day_cap),
+  ("r_payee_day_cap_at", r_payee_day_cap_at),
+  ("r_payee_month_cap", r_payee_month_cap),
+  ("r_change_reserved_elsewhere", r_change_reserved_elsewhere),
+  ("r_change_reserved_same_tx", r_change_reserved_same_tx),
+  ("r_relative_lock_matured", r_relative_lock_matured),
+  ("r_relative_lock_unmatured", r_relative_lock_unmatured),
+  ("r_relative_lock_unknown_age", r_relative_lock_unknown_age)]
 
 theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
   decide +kernel
