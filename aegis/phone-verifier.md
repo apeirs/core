@@ -101,9 +101,9 @@ Enrollment sets up the facts every later check relies on. It must not rely on th
 
 ### 4.1 Account
 
-The phone needs the owner's account public key (xpub or output descriptor) to recognise the owner's own inputs and change.
+The phone needs the owner's account public key with its key origin: the master key fingerprint and the hardened account path, as in an output descriptor `wpkh([fingerprint/84'/0'/0']xpub…)` or a UR `crypto-account`. A bare xpub is not enough, because it records its parent's fingerprint, not the master's, and PSBT derivation entries are checked against the master fingerprint and full path (§5.1#6).
 
-- **Preferred:** read it from the signer directly. QR signers show the xpub as a QR. For USB signers, read it from the wallet's export, then confirm one receive address and one change address on the device screen against the phone's own derivation.
+- **Preferred:** read it from the signer directly. QR signers show the account and its origin as a QR. For USB signers, read it from the wallet's export, then confirm one receive address and one change address on the device screen against the phone's own derivation.
 - The phone derives addresses itself. It never takes a wallet's "this is change" label as evidence.
 - Supported script types, in order: P2WPKH (BIP84), P2TR key path (BIP86), P2SH-P2WPKH (BIP49), P2PKH (BIP44). The first release supports P2WPKH and P2TR. Other existing-address types follow (§11).
 
@@ -132,7 +132,7 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 ### 5.1 Structural checks
 
 1. Parse the complete PSBT. Reject duplicate keys, duplicate input outpoints, trailing data, nonminimal lengths and inconsistent counts. Reconstruct the unsigned transaction from the actual fields.
-2. Establish every input's funding output (amount and script) from evidence the computer cannot forge:
+2. Establish every input's funding output (amount and script) from evidence the computer cannot forge. For every input and every script type: a present `NON_WITNESS_UTXO` must hash to the input's previous txid, and a present `WITNESS_UTXO` must equal, byte for byte, the output taken from `NON_WITNESS_UTXO` or from the phone's chain source, whichever is available. Any disagreement is REJECT, since signers may read either field.
    - **SegWit v0 and legacy inputs (P2WPKH, P2SH-P2WPKH, P2PKH).** A BIP 143 signature commits only to its own input's amount, so a computer that lies about other inputs' amounts across two signing rounds can collect signatures for a transaction with a hidden large fee. Require `NON_WITNESS_UTXO` for every such input, check that its hash equals the input's previous txid, and take the amount and script from its output at the input's index. When `WITNESS_UTXO` is also present it must equal that output byte for byte. Without `NON_WITNESS_UTXO`, accept the amount and script only from the phone's own chain source (§5.5). Otherwise HOLD.
    - **Taproot inputs (P2TR).** A BIP 341 signature commits to every input's amount and script, so a false `WITNESS_UTXO` only produces an invalid signature. `WITNESS_UTXO` is enough only when every input of the transaction is Taproot. If any input is SegWit v0 or legacy, every input, Taproot ones included, needs hash-checked `NON_WITNESS_UTXO` or the phone's own chain source. Otherwise a computer could pair a valid v0 signature with a foreign input whose `WITNESS_UTXO` falsely claims an owner script, then replace that input's witness with its own.
 3. Require every input to be the owner's: its script must equal one the phone derives from the enrolled account within the account's derivation bounds (§5.3), which include every used index. Inputs the owner does not own are outside this version: HOLD.
@@ -157,7 +157,7 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | Every output is payee, change or self, as classified in §5.1 | On, cannot be turned off | REJECT, showing the unknown address |
 | Payee in cooling-off period | 24 h | HOLD until it ends |
 | Per-payee cap: total paid to that payee. Per-payment and rolling 24 h and 30-day caps: total debit, meaning verified inputs minus change and self outputs (payee outputs plus fee). | Owner sets; app proposes caps from history | REJECT above cap |
-| Fee | At most min(owner cap in sat/vB × minimum vsize, absolute cap). The vsize is the nominal key-path size for the enrolled descriptor, computed as ceil(weight / 4) under BIP 141: the unsigned transaction plus a 64-byte Schnorr signature for BIP86, or a 71-byte low-R ECDSA signature (sighash byte included) plus a 33-byte key for BIP84. It must never be computed from the largest possible witness, which would loosen the cap. An honest ECDSA signature is occasionally a byte or two shorter, so the true rate can exceed the cap by under 1%. §5.4 rechecks the fee against the same nominal size once it has verified that every witness is a canonical single-key witness. | REJECT above cap |
+| Fee | At most min(owner cap in sat/vB × nominal vsize, absolute cap). The vsize is the nominal key-path size for the enrolled descriptor, computed as ceil(weight / 4) under BIP 141: the unsigned transaction plus a 64-byte Schnorr signature for BIP86, or a 71-byte low-R ECDSA signature (sighash byte included) plus a 33-byte key for BIP84. It must never be computed from the largest possible witness, which would loosen the cap. An honest ECDSA signature is occasionally a byte or two shorter, so the true rate can exceed the cap by under 1%. §5.4 rechecks the fee against the same nominal size once it has verified that every witness is a canonical single-key witness. | REJECT above cap |
 | Change goes to an unused internal address within the change window | Window = next 20 indices after the highest used internal index | REJECT outside the window, including far indices such as 1/999999 |
 | At most one change output | On | HOLD if more (split change) |
 | Transaction version | 2 | HOLD otherwise |
@@ -166,23 +166,23 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | Replace-by-fee signalling | Owner choice, default allowed | HOLD if the owner disallowed it |
 | OP_RETURN and other non-standard outputs | None | REJECT |
 
-Rolling-window caps count payments the phone has approved. In Mode R they are counted when the phone releases the PSBT to the signer, since the signer's result can be broadcast without coming back to the phone. In Mode C and in Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast. In every mode an approval stays counted until its window expires, unless one of its inputs is confirmed spent by a different transaction. Seeing its inputs still unspent proves nothing, because the computer may be holding the signed transaction to broadcast later. This errs toward refusing.
+Rolling-window caps count payments the phone has approved. In Mode R they are counted when the phone releases the PSBT to the signer, since the signer's result can be broadcast without coming back to the phone. In Mode C and in Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast. Approvals are counted once per unsigned txid, so scanning the same transaction again does not count it twice. In every mode an approval stays counted until its window expires, unless one of its inputs is confirmed spent by a different transaction. Seeing its inputs still unspent proves nothing, because the computer may be holding the signed transaction to broadcast later. This errs toward refusing.
 
 ### 5.3 Address windows
 
 Two kinds of bound apply, and they differ on purpose.
 
-- **Derivation bounds, for inputs.** On each chain, indices 0 to H + window, where H is the highest index the phone has seen used on that chain. They include every used index, so any confirmed coin the owner holds can be spent.
-- **Fresh-output windows, for change and self outputs.** Unused indices only, from H + 1 to H + window. Reusing a used address as change or self would let a computer pay "change" to an address the owner believes is spent from.
+- **Derivation bounds, for inputs.** On each chain, indices 0 to H + window, where H is the highest index the phone has seen used on that chain, or −1 if none is used yet. They include every used index, so any confirmed coin the owner holds can be spent.
+- **Fresh-output windows, for change and self outputs.** Any unused index from 0 to H + window, so a chain with no history starts at index 0 and a gap left by out-of-order confirmations can be filled. "Unused" means absent from chain history, from the phone's own earlier approvals and from the transaction's own inputs. When the phone approves a transaction it marks its change and self scripts used at once, because its chain data can be up to 24 hours old (§5.5). Reusing a used address as change or self would let a computer pay "change" to an address the owner believes is spent from.
 
 The window defaults to 20 on both chains (the receive gap limit and the change window). The owner may raise either, up to 1,000. They are bounded on purpose. A transaction that sends change to a valid but far-away index is a known way to hide funds from wallet recovery. Aegis treats a change output it cannot find within the window as an unknown output.
 
 ### 5.4 Signed-transaction checks (Gate and Relay return)
 
 1. In Relay mode the signer returns a signed PSBT, a finalized PSBT or a raw signed transaction (some QR signers finalize on the device to shorten the QR). The phone extracts the signature and key from `PARTIAL_SIG`, `TAP_KEY_SIG`, `FINAL_SCRIPTWITNESS` or the raw witness, builds the final witness itself (signature and key for P2WPKH, one signature for P2TR key path) and re-verifies it from scratch under steps 2 and 4.
-2. With an approved PSBT: for native SegWit inputs every scriptSig must be empty, and the witness-stripped signed transaction must equal the approved unsigned transaction byte for byte. When P2SH-P2WPKH and P2PKH land, the scriptSig must equal the one the phone builds for that input (redeem script, or signature and key) before the comparison, with those scriptSigs cleared.
+2. With an approved PSBT: the witness-stripped signed transaction must equal the approved unsigned transaction byte for byte. When P2SH-P2WPKH and P2PKH land, the scriptSig must equal the one the phone builds for that input (redeem script, or signature and key) before the comparison, with those scriptSigs cleared.
 3. Without one (Gate with Suite or Live): run every check in §5.1 and §5.2 on the signed transaction itself, using funding outputs from the phone's own chain source.
-4. Verify every input signature against its funding output (script and amount). Each witness must have the canonical item count for its type (two for P2WPKH, one for P2TR key path). Each ECDSA signature must end in `SIGHASH_ALL` (0x01). Each Schnorr signature must be 64 bytes (`SIGHASH_DEFAULT`) or 65 bytes ending in 0x01. Any other sighash flag is REJECT, since it would let a later party change outputs. Reject any invalid or missing witness.
+4. On every path, with or without an approved PSBT: every native SegWit input must have an empty scriptSig. Verify every input signature against its funding output (script and amount). Each witness must have the canonical item count for its type (two for P2WPKH, one for P2TR key path). Each ECDSA signature must end in `SIGHASH_ALL` (0x01). Each Schnorr signature must be 64 bytes (`SIGHASH_DEFAULT`) or 65 bytes ending in 0x01. Any other sighash flag is REJECT, since it would let a later party change outputs. Reject any invalid or missing witness.
 5. Recheck the fee cap against the nominal vsize from §5.2. The fee itself is fixed by the inputs and outputs.
 
 ### 5.5 Chain state
@@ -207,7 +207,7 @@ The summary is what the owner compares with the hardware wallet screen, so it mu
 - Each payee output: enrolled name, amount in BTC and sats, and the full address in groups of four characters, in the same grouping Trezor and Ledger use.
 - Fee in sats and sat/vB, and the total leaving the wallet (debit).
 - Change: amount and "returns to your wallet, internal address N".
-- Self outputs: amount and "returns to your wallet, receive address N".
+- Self outputs: amount, "returns to your wallet, receive address N" and the full address in groups of four, so the owner can compare it with the device screen.
 - Any unknown output, in red, with its full address.
 - In Mode C, a comparison prompt that walks the owner through the device screens in order.
 
