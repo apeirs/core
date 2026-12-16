@@ -16,11 +16,13 @@ always parses under AGENTS.md §1.7 / REVIEW.md §5.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -263,7 +265,15 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
     for attempt in range(1, ATTEMPTS + 1):
         try:
             resp = api("POST", "/chat/completions", request, timeout=REQUEST_TIMEOUT)
-        except (json.JSONDecodeError, OSError) as exc:
+        except urllib.error.HTTPError as exc:
+            # 4xx (bad request, key, credits, context length) will not change on retry.
+            detail = (exc.read(2000) if exc.fp else b"").decode("utf-8", "replace").replace("\n", " ")
+            exc.close()
+            if exc.code not in (408, 429) and exc.code < 500:
+                die(f"OpenRouter HTTP {exc.code} {exc.reason}: {detail}")
+            print(f"::warning::Attempt {attempt}: OpenRouter HTTP {exc.code}: {detail}", flush=True)
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, http.client.HTTPException, OSError) as exc:
             # A dropped or cut-off reply (#240 on Dec 16: JSONDecodeError) is retried.
             print(f"::warning::Attempt {attempt}: no usable reply from OpenRouter ({exc}).", flush=True)
             continue
