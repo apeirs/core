@@ -23,6 +23,9 @@ Verdict: COMMENT (minor)
 ### Findings
 - **[MINOR] `a.py:1` — x**
 
+### Learning assessment
+- z
+
 ### Checks Verified
 - y
 """
@@ -73,6 +76,13 @@ class AssembleTests(unittest.TestCase):
             self.body("Looks fine to me.")
         with self.assertRaises(ValueError):
             self.body("Verdict: APPROVE (non-blocking)\n")
+        # REVIEW.md §4E: every review carries a learning assessment.
+        with self.assertRaises(ValueError):
+            self.body(MODEL_OUT.replace("### Learning assessment\n- z\n", ""))
+
+    def test_prompt_asks_for_the_learning_assessment(self):
+        self.assertIn("### Learning assessment", ds.SYSTEM_PROMPT)
+        self.assertIn("LESSONS.md", ds.SYSTEM_PROMPT)
 
 
 class ModelTests(unittest.TestCase):
@@ -210,6 +220,7 @@ class PrepareTests(unittest.TestCase):
         base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
         ds.prepare("1", base, head, str(out))
         self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
+        self.assertIn("Base main / LESSONS.md", (out / "input.md").read_text())
 
 
 class RunawayTests(unittest.TestCase):
