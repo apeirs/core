@@ -168,7 +168,17 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }",
-    "Aegis.Checker.Finding.unknownOutput [0, 20, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102]"]}],
+    "Aegis.Checker.Finding.unknownOutput [0, 20, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102]"]},
+  {"name": "r_no_inputs",
+   "decision": "REJECT",
+   "because": ["Aegis.Checker.Finding.noInputs"]},
+  {"name": "r_unsupported_account",
+   "decision": "HOLD",
+   "because": ["Aegis.Checker.Finding.unsupportedAccount"]},
+  {"name": "r_payee_cap_split_outputs",
+   "decision": "REJECT",
+   "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
+  {"name": "r_payee_cap_split_at_cap", "decision": "MATCH", "because": []}],
  "p01_vectors":
  [{"name": "p01_00", "decision": "MATCH", "because": []},
   {"name": "p01_01",

@@ -14,8 +14,8 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 59 one-rule vectors and two nominal-size checks |
-| [ExportVectors.lean](ExportVectors.lean) | Writes the expected decisions and reasons as JSON for the phase-1 reference checker |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 63 one-rule vectors and two nominal-size checks |
+| [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
 
@@ -39,14 +39,14 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 
 - `match_iff_no_findings`, `reject_dominates`: §5.6 precedence.
 - `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off, or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
-- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps and the debit within the per-payment cap.
+- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps; and each payee's total is within its own cap.
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, no BIP 68 lock, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
 
 ## Trust boundary
 
 `check` reads a decoded PSBT. The decoder owns byte parsing (§5.1#1; a defect there is `DecodeResult.malformed`, which is REJECT), the txid hashes, and the phone's BIP32 derivation in `Account.keys`. A key missing from that table fails safe (HOLD for an input, REJECT for an output). A wrong key is not caught here. Signed-transaction checks (§5.4), the summary (§6), state updates after an approval and the mismatch response (§7) are out of scope.
 
-The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. Byte-level PSBTs of the same cases belong to the phase-1 reference checker. The JSON export is not yet diffed in CI: that needs a step in `ci-gates.yml`, which is a G1 change.
+The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. Byte-level PSBTs of the same cases belong to the phase-1 reference checker. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and reasons (as Lean `repr` text), not its inputs. The inputs live only in `Vectors.lean`, so a Rust checker cannot run these vectors from the JSON alone. Its differential suite should be byte-level PSBTs of the same cases, with expectations taken from this manifest. The JSON is also not yet diffed in CI: that needs a step in `ci-gates.yml`, which is a G1 change.
 
 ## Choices the spec leaves open
 

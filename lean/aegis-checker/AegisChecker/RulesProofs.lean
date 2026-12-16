@@ -150,10 +150,15 @@ theorem match_amounts : MatchAmountsStmt := by
       split at hamt
       · rename_i hle
         simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hamt
-        obtain ⟨⟨⟨⟨hfee, hpay⟩, _⟩, _⟩, _⟩ := hamt
+        obtain ⟨⟨⟨⟨hfee, hpay⟩, hday⟩, hmonth⟩, hpayee⟩ := hamt
         unfold feeLimit at hfee
-        exact ⟨hle, hg.1.2, Nat.le_trans hfee (Nat.min_le_right _ _),
-          Nat.le_trans hfee (Nat.min_le_left _ _), hpay⟩
+        refine ⟨hle, hg.1.2, Nat.le_trans hfee (Nat.min_le_right _ _),
+          Nat.le_trans hfee (Nat.min_le_left _ _), hpay, hday, hmonth, ?_⟩
+        intro e he c hc
+        rw [List.map_eq_nil_iff, List.filter_eq_nil_iff] at hpayee
+        have := hpayee e he
+        simp only [hc, decide_eq_true_eq] at this
+        exact Nat.le_of_not_lt this
       · simp at hamt
     · simp at hamt
 

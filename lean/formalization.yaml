@@ -229,7 +229,7 @@ packages:
       - lean/aegis-checker/AegisChecker/RulesProofs.lean
     scopes:
       decoded_psbt: "Rules over an already decoded PSBT and the phone's own derived keys. Byte parsing, hashing, BIP32 derivation, signatures (§5.4) and the summary screen are outside."
-      vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. Not byte-level PSBTs."
+      vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. Not byte-level PSBTs. The JSON is an expectation-only manifest (name, decision, reasons); inputs exist only in Vectors.lean."
     theorems:
       - id: aegis_match_iff_no_findings
         symbol: Aegis.Checker.match_iff_no_findings

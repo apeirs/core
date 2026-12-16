@@ -602,7 +602,8 @@ def MatchOutputsStmt : Prop :=
       (k.chain = .internal ∨ ∀ o' ∈ p.outputs, payeeOf ctx o'.txout.script = none))
 
 /-- On MATCH every input is funded by established evidence that pays one of the
-owner's derived scripts, and the fee and debit are within the caps. -/
+owner's derived scripts, the fee is within both fee caps, and the debit is
+within the per-payment and rolling caps and every payee within its own cap. -/
 def MatchAmountsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
     ∃ fs, fundingAll ctx p = some fs ∧
@@ -612,7 +613,10 @@ def MatchAmountsStmt : Prop :=
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤ ctx.rules.feeCap ∧
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤
         ctx.rules.feeRateCap * nominalVsize ctx.account.kind p ∧
-      sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap
+      sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∧
+      windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∧
+      windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c)
 
 /-- On MATCH the device-silent fields follow the rules: version 2, an allowed
 absolute locktime, no BIP 68 relative lock, at most one change output, and

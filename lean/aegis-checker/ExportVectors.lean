@@ -5,7 +5,8 @@ import AegisChecker
 Prints the expected decision and reasons of every vector in
 `AegisChecker/Vectors.lean` as JSON, for the phase-1 reference checker.
 The values printed are the hand-written expectations, not `check`'s output;
-`all_vectors_pass` proves the two agree.
+`all_vectors_pass` proves the two agree. This is an expectation-only manifest:
+the vectors' inputs are not exported, and findings are Lean `repr` text.
 -/
 open Lean Aegis.Checker Aegis.Checker.Vectors
 

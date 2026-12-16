@@ -485,6 +485,18 @@ give REJECT. -/
 def r_reject_beats_hold : Vector := ⟨ctx, psbt [wuOnly] [pay 50000 attacker, change0], .reject,
   [.fundingMissing ⟨txid 1, 0⟩, .unknownOutput attacker]⟩
 
+/-- Structure and configuration edges. -/
+def r_no_inputs : Vector := ⟨ctx, psbt [] [pay 50000, change0], .reject, [.noInputs]⟩
+def r_unsupported_account : Vector :=
+  ⟨{ ctx with account := { wAccount with kind := .p2wsh } }, baseline, .hold, [.unsupportedAccount]⟩
+
+/-- The payee cap counts every output to that payee: 60,000 + 60,000 is over
+100,000, while 50,000 + 50,000 is exactly at it. -/
+def r_payee_cap_split_outputs : Vector :=
+  ⟨ctx, psbt [in0] [pay 60000, pay 60000, change0 79000], .reject, [.payeeCapExceeded "payee"]⟩
+def r_payee_cap_split_at_cap : Vector :=
+  ⟨ctx, psbt [in0] [pay 50000, pay 50000, change0 99000], .matched, []⟩
+
 theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
 theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
 theorem r_sighash_anyonecanpay_ok : r_sighash_anyonecanpay.passes = true := by decide +kernel
@@ -544,6 +556,10 @@ theorem r_sequence_zero_ok : r_sequence_zero.passes = true := by decide +kernel
 theorem r_sequence_time_lock_ok : r_sequence_time_lock.passes = true := by decide +kernel
 theorem r_rbf_disallowed_ok : r_rbf_disallowed.passes = true := by decide +kernel
 theorem r_reject_beats_hold_ok : r_reject_beats_hold.passes = true := by decide +kernel
+theorem r_no_inputs_ok : r_no_inputs.passes = true := by decide +kernel
+theorem r_unsupported_account_ok : r_unsupported_account.passes = true := by decide +kernel
+theorem r_payee_cap_split_outputs_ok : r_payee_cap_split_outputs.passes = true := by decide +kernel
+theorem r_payee_cap_split_at_cap_ok : r_payee_cap_split_at_cap.passes = true := by decide +kernel
 
 theorem r_malformed : checkDecoded ctx .malformed = .reject := rfl
 theorem r_unsupported : checkDecoded ctx .unsupported = .hold := rfl
@@ -643,7 +659,11 @@ def ruleVectors : List (String × Vector) := [
   ("r_sequence_zero", r_sequence_zero),
   ("r_sequence_time_lock", r_sequence_time_lock),
   ("r_rbf_disallowed", r_rbf_disallowed),
-  ("r_reject_beats_hold", r_reject_beats_hold)]
+  ("r_reject_beats_hold", r_reject_beats_hold),
+  ("r_no_inputs", r_no_inputs),
+  ("r_unsupported_account", r_unsupported_account),
+  ("r_payee_cap_split_outputs", r_payee_cap_split_outputs),
+  ("r_payee_cap_split_at_cap", r_payee_cap_split_at_cap)]
 
 theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
   decide +kernel
