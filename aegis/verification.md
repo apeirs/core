@@ -4,7 +4,7 @@
 
 ## Bitcoin payment guarantees
 
-These contracts now describe the [phone verifier](phone-verifier.md#9-verification): P3's instruction is the owner's payee book, rules and enrolled account on the phone, P4 is the phone's summary screen, and P5 covers Relay-mode release and the signed-transaction check before broadcast. Start with one independently approved regtest P2WPKH payment. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) contains proposed statements only. Type-check with `lean aegis/payments/PaymentGuaranteesSpec.lean` from the repository root using Lean 4.36.0. All five proofs remain open.
+These contracts now describe the [phone verifier](phone-verifier.md#9-verification): P3's instruction is the owner's payee book, rules and enrolled account on the phone, P4 is the phone's summary screen, and P5 covers Relay-mode release and the signed-transaction check before broadcast. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) still states the first-step profile: one payee, one change output and P2WPKH only. It does not yet cover payee books, self outputs or the policy table in phone-verifier.md §5.2, which wait for phase 5 of the [work plan](phone-verifier.md#11-work-plan). Start with one independently approved regtest P2WPKH payment. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) contains proposed statements only. Type-check with `lean aegis/payments/PaymentGuaranteesSpec.lean` from the repository root using Lean 4.36.0. All five proofs remain open.
 
 | Contract | Required result | Distinguishing case |
 | --- | --- | --- |

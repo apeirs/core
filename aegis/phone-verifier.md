@@ -132,32 +132,36 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 ### 5.1 Structural checks
 
 1. Parse the complete PSBT. Reject duplicate keys, trailing data, nonminimal lengths and inconsistent counts. Reconstruct the unsigned transaction from the actual fields.
-2. Require, for every input, the funding output (`WITNESS_UTXO`, plus `NON_WITNESS_UTXO` where the script type needs it). Check that the outpoint matches the funding transaction's hash where the full transaction is present.
-3. Require every input to be the owner's: its script must equal one the phone derives from the enrolled account within the gap limit (§5.3). Inputs the owner does not own are outside this version: HOLD.
-4. Classify every output as **payee** (exact script in the payee book), **change** (exact script the phone derives on the internal chain within the change window), or **unknown**.
-5. Accept only `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for Taproot). Any other sighash type is REJECT.
+2. Establish every input's funding output (amount and script) from evidence the computer cannot forge:
+   - **SegWit v0 and legacy inputs (P2WPKH, P2SH-P2WPKH, P2PKH).** A BIP 143 signature commits only to its own input's amount, so a computer that lies about other inputs' amounts across two signing rounds can collect signatures for a transaction with a hidden large fee. Require `NON_WITNESS_UTXO` for every such input, check that its hash equals the input's previous txid, and take the amount and script from its output at the input's index. When `WITNESS_UTXO` is also present it must equal that output byte for byte. Without `NON_WITNESS_UTXO`, accept the amount and script only from the phone's own chain source (§5.5). Otherwise HOLD.
+   - **Taproot inputs (P2TR).** A BIP 341 signature commits to every input's amount and script, so a false `WITNESS_UTXO` only produces an invalid signature. `WITNESS_UTXO` is enough for the fee check, provided every input of the transaction is Taproot. A transaction that mixes Taproot and SegWit v0 inputs applies the v0 rule to its v0 inputs.
+3. Require every input to be the owner's: its script must equal one the phone derives from the enrolled account within the receive gap limit or the change window (§5.3). Inputs the owner does not own are outside this version: HOLD.
+4. Classify every output as **payee** (exact script in the payee book), **change** (exact script the phone derives on the internal chain within the change window), **self** (exact script the phone derives on the external chain within the receive gap limit) or **unknown**. Self outputs send money back to the owner. They need no payee enrollment and count as no debit, but every other rule still applies. Self outputs are allowed only in a transaction with no payee output (a transfer to the owner's own wallet, such as the emergency spend in §7). In a payment, the only owner output allowed is change on the internal chain, so a payment that returns money to a receive address (such as change to 0/7) is REJECT.
+5. Treat an absent `SIGHASH_TYPE` as `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for Taproot), which is how signers treat it. Accept only those values. Any other sighash type is REJECT.
+6. Cross-check signer metadata against the phone's own classification. A `BIP32_DERIVATION` or `TAP_BIP32_DERIVATION` entry on an output must name the key and path the phone derives for that exact script, and only change or self outputs may carry one. A payee or unknown output that claims an owner path is REJECT, because some signers hide outputs they believe are change.
+7. Hold anything that would change what the signer does or what can be changed after approval: existing `PARTIAL_SIG`, `FINAL_SCRIPTSIG` or `FINAL_SCRIPTWITNESS` entries, a nonzero `TX_MODIFIABLE`, BIP 370 per-input required locktimes, and unknown or proprietary keys. In Relay mode the phone forwards the PSBT unchanged, so this list must be complete before Relay ships.
 
 ### 5.2 Policy checks
 
 | Rule | Default | Result when broken |
 | --- | --- | --- |
-| Every non-change output pays an enrolled payee | On, cannot be turned off | REJECT, showing the unknown address |
+| Every output is payee, change or self, as classified in §5.1 | On, cannot be turned off | REJECT, showing the unknown address |
 | Payee in cooling-off period | 24 h | HOLD until it ends |
 | Amount per payment, per payee and per rolling 24 h and 30 days | Owner sets; app proposes caps from history | REJECT above cap |
-| Fee | At most max(owner cap in sat/vB × size, absolute cap) | REJECT above cap |
+| Fee | At most min(owner cap in sat/vB × maximum vsize, absolute cap). The maximum vsize is computed from the unsigned transaction plus the largest valid witness or scriptSig for each input's script type, so the fee rate is never underestimated. | REJECT above cap |
 | Change goes to the owner's internal chain within the change window | Window = next 20 unused internal indices | REJECT outside the window, including far indices such as 1/999999 |
 | At most one change output | On | HOLD if more (split change) |
 | Transaction version | 2 | HOLD otherwise |
-| Absolute locktime | 0, or a current block height (anti-fee-sniping) within 100 blocks of the phone's tip | HOLD otherwise |
+| Absolute locktime | 0, or a block height with tip − 100 ≤ locktime ≤ tip + 1 (anti-fee-sniping; a wallet may set the next block's height). Timestamp locktimes (500,000,000 or more) are not accepted. | HOLD otherwise |
 | Relative timelocks (BIP 68) in sequences | None | REJECT |
 | Replace-by-fee signalling | Owner choice, default allowed | HOLD if the owner disallowed it |
 | OP_RETURN and other non-standard outputs | None | REJECT |
 
-Rolling-window caps count payments the phone has approved. In Mode C and Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast, so it counts each approval as spent until a later check of the chain shows otherwise. This errs toward refusing.
+Rolling-window caps count payments the phone has approved. In Mode R they are counted when the phone releases the PSBT to the signer, since the signer's result can be broadcast without coming back to the phone. In Mode C and in Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast, so it counts each approval as spent until a later check of the chain shows otherwise. This errs toward refusing.
 
 ### 5.3 Address windows
 
-The change window and the receive gap limit are bounded on purpose. A transaction that sends change to a valid but far-away index is a known way to hide funds from wallet recovery. Aegis treats a change output it cannot find within the window as an unknown output.
+The receive gap limit defaults to 20 unused external addresses and the change window to 20 unused internal addresses, both counted from the highest index the phone has seen used on chain. The owner may raise either, up to 1,000. They are bounded on purpose. A transaction that sends change to a valid but far-away index is a known way to hide funds from wallet recovery. Aegis treats a change output it cannot find within the window as an unknown output.
 
 ### 5.4 Signed-transaction checks (Gate and Relay return)
 
@@ -165,7 +169,11 @@ The change window and the receive gap limit are bounded on purpose. A transactio
 2. Without one (Gate with Suite or Live): run every check in §5.1 and §5.2 on the signed transaction itself, using funding outputs from the phone's own chain source.
 3. Verify every input signature against its funding output (script and amount). Reject any invalid or missing witness.
 
-### 5.5 Decision
+### 5.5 Chain state
+
+The checks need chain state in every mode, not only in Gate mode: the used indices that anchor the gap limit and change window, the tip height for the locktime rule, funding outputs when no `NON_WITNESS_UTXO` is supplied, and confirmations for rolling caps. The phone gets it from a chain source the owner chooses (§13 Q4), never from the wallet on the computer. Without a current chain source the phone works offline from the last synced state, refuses any check that needs fresher data (HOLD), and says how old its data is. A nonzero locktime is checked against a tip synced within the last hour. Other checks accept a sync up to 24 hours old. Older data gives HOLD.
+
+### 5.6 Decision
 
 | Result | Meaning | What the app does |
 | --- | --- | --- |
@@ -183,6 +191,7 @@ The summary is what the owner compares with the hardware wallet screen, so it mu
 - Each payee output: enrolled name, amount in BTC and sats, and the full address in groups of four characters, in the same grouping Trezor and Ledger use.
 - Fee in sats and sat/vB, and the total leaving the wallet (debit).
 - Change: amount and "returns to your wallet, internal address N".
+- Self outputs: amount and "returns to your wallet, receive address N".
 - Any unknown output, in red, with its full address.
 - In Mode C, a comparison prompt that walks the owner through the device screens in order.
 
@@ -196,7 +205,7 @@ A REJECT for an unknown output, a changed amount, a far change index, a signed t
 2. Tells the owner not to approve anything on the hardware wallet for this payment, and to treat the computer as compromised.
 3. Locks that wallet source. Each wallet connection is identified by its account and the wallet's own fingerprint where it provides one. After a lockout, payments from that source are blocked until the owner re-verifies it on the phone. The owner may instead allow known payees only, under a reduced cap, until then.
 4. Keeps a local record of the rejected bytes and the reason, which the owner can export as evidence.
-5. If a signature already exists (Gate mode), advises the owner to spend the affected inputs promptly in a fresh, checked payment to themselves, so the leaked transaction becomes invalid.
+5. If a signature already exists (Gate mode), advises the owner to spend the affected inputs promptly in a fresh, checked payment to one of their own addresses (a **self** output, §5.1), so the leaked transaction becomes invalid. Self payments need no payee enrollment, so the cooling-off delay does not apply.
 
 ## 8. Threat model and claims
 
@@ -289,6 +298,6 @@ Phases 1 and 2 are the critical path. Phase 5 runs alongside them.
 1. Does the current Trezor Suite release export an unsigned PSBT for a standard send, and does the Broadcast switch exist in the web version? (Affects Mode G vs Mode C for Suite users.)
 2. Does Ledger Live's own send flow allow signing without broadcast? Is a Live App using `bitcoin.signPsbt` with `broadcast: false` an acceptable route?
 3. Which QR formats to support first: BC-UR `crypto-psbt` covers Sparrow, Keystone, Jade, SeedSigner, Passport and Nunchuk; BBQr covers Coldcard Q.
-4. Chain source for the phone in Gate mode and for rolling caps: the owner's own node, a chosen public Electrum server, or both. Privacy trade-offs need a decision.
+4. Chain source for the phone (needed in every mode, §5.5): the owner's own node, a chosen public Electrum server, or both. Privacy trade-offs need a decision.
 5. Backup and phone replacement: how the sealed payee book and rules move to a new phone without letting a stolen backup add payees.
-6. Library licence and the QR and PSBT dependencies, checked against [deny.toml](../deny.toml).
+6. Library licence and the QR and PSBT dependencies, checked against [deny.toml](../deny.toml). `rust-bitcoin` and `secp256k1` are licensed CC0-1.0, which the allowlist does not include. Phase 1 needs a decision: amend the allowlist (a G1-locked change to `deny.toml` that needs maintainer approval) or keep a separately written PSBT, BIP32 and signature-check layer.
