@@ -28,7 +28,9 @@ Only P2WPKH (BIP84) and P2TR key-path (BIP86) accounts are supported, as in the
 first release (§4.1). Amounts are satoshis as `Nat`, which cannot overflow. The
 rules add amounts before comparing the totals with `maxMoney`, so a `u64`
 implementation must use checked addition and treat an overflow like a total
-above `maxMoney` (REJECT).
+above `maxMoney` (REJECT). `Nat` subtraction stops at zero, and the rules rely
+on it (`est - outSum` and `est - ownerReturn` in `partialAmountFindings`,
+`tip - 100` in `locktimeAllowed`), so those must be saturating subtractions.
 -/
 namespace Aegis.Checker
 
