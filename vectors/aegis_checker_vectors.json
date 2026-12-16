@@ -228,6 +228,21 @@
    "because":
    ["Aegis.Checker.Finding.amountOutOfRange",
     "Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_partial_funding_fee_and_debit",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.feeOverCap 150000 20000",
+    "Aegis.Checker.Finding.paymentCapExceeded 200000",
+    "Aegis.Checker.Finding.fundingMissing { txid := [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_partial_funding_over_max_money",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.amountOutOfRange",
+    "Aegis.Checker.Finding.fundingMissing { txid := [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_partial_funding_within",
+   "decision": "HOLD",
+   "because":
+   ["Aegis.Checker.Finding.fundingMissing { txid := [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
   {"name": "r_missing_funding_payee_cap",
    "decision": "REJECT",
    "because":

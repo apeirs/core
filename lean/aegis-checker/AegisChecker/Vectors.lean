@@ -570,6 +570,23 @@ def r_relative_lock_unknown_age : Vector :=
 funding is missing, so they are not downgraded to HOLD. -/
 def r_missing_funding_over_max_money : Vector := ⟨ctx, psbt [wuOnly] [pay (maxMoney + 1)], .reject,
   [.amountOutOfRange, .fundingMissing ⟨txid 1, 0⟩]⟩
+/-- An input with no funding evidence at all, beside established ones. -/
+def unfunded : Input :=
+  { inp (wkey .external 3) (fund 9 (wkey .external 3) 1000) with
+    nonWitnessUtxo := none, witnessUtxo := none, keys := [.bip32Derivation] }
+/-- The established 200,000 already puts the fee at ≥ 150,000 > 20,000 and the
+debit at ≥ 200,000 > 150,000, whatever the missing input holds. -/
+def r_partial_funding_fee_and_debit : Vector := ⟨ctx, psbt [in0, unfunded] [pay 50000], .reject,
+  [.feeOverCap 150000 20000, .paymentCapExceeded 200000, .fundingMissing ⟨txid 9, 0⟩]⟩
+/-- Two established inputs of 1.5e15 already exceed MAX_MONEY together. -/
+def r_partial_funding_over_max_money : Vector := ⟨ctx,
+  psbt [inp (wkey .external 1) (fund 3 (wkey .external 1) 1500000000000000),
+        inp (wkey .external 2) (fund 4 (wkey .external 2) 1500000000000000), unfunded]
+       [pay 50000, change0], .reject,
+  [.amountOutOfRange, .fundingMissing ⟨txid 9, 0⟩]⟩
+/-- Within every limit on the established inputs: still only HOLD. -/
+def r_partial_funding_within : Vector := ⟨ctx, psbt [in0, unfunded] [pay 50000, change0], .hold,
+  [.fundingMissing ⟨txid 9, 0⟩]⟩
 def r_missing_funding_payee_cap : Vector := ⟨ctx, psbt [wuOnly] [pay 199000], .reject,
   [.payeeCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
 def r_missing_funding_payee_day_cap : Vector :=
@@ -669,6 +686,9 @@ theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
 theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
 theorem r_missing_funding_over_max_money_ok : r_missing_funding_over_max_money.passes = true := by decide +kernel
+theorem r_partial_funding_fee_and_debit_ok : r_partial_funding_fee_and_debit.passes = true := by decide +kernel
+theorem r_partial_funding_over_max_money_ok : r_partial_funding_over_max_money.passes = true := by decide +kernel
+theorem r_partial_funding_within_ok : r_partial_funding_within.passes = true := by decide +kernel
 theorem r_missing_funding_payee_cap_ok : r_missing_funding_payee_cap.passes = true := by decide +kernel
 theorem r_missing_funding_payee_day_cap_ok : r_missing_funding_payee_day_cap.passes = true := by decide +kernel
 theorem r_intended_second_payee_ok : r_intended_second_payee.passes = true := by decide +kernel
@@ -794,6 +814,9 @@ def ruleVectors : List (String × Vector) := [
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),
   ("r_relative_lock_unknown_age", r_relative_lock_unknown_age),
   ("r_missing_funding_over_max_money", r_missing_funding_over_max_money),
+  ("r_partial_funding_fee_and_debit", r_partial_funding_fee_and_debit),
+  ("r_partial_funding_over_max_money", r_partial_funding_over_max_money),
+  ("r_partial_funding_within", r_partial_funding_within),
   ("r_missing_funding_payee_cap", r_missing_funding_payee_cap),
   ("r_missing_funding_payee_day_cap", r_missing_funding_payee_day_cap),
   ("r_intended_second_payee", r_intended_second_payee),

@@ -37,7 +37,7 @@ theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
     (∀ o ∈ p.outputs, outputFindings ctx p o = []) ∧
     (match fundingAll ctx p with
      | some fs => amountFindings ctx p fs
-     | none => []) = [] := by
+     | none => partialAmountFindings ctx p) = [] := by
   have h' := (match_iff_no_findings ctx p).mp h
   simp only [findings, List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h'
   exact ⟨h'.1.1.1.1.1.1.1, h'.1.1.1.1.1.1.2, h'.1.1.1.1.1.2, h'.1.1.1.1.2, h'.1.1.1.2,

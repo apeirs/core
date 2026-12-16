@@ -600,6 +600,24 @@ def rangeFindings (ctx : Context) (p : Psbt) : List Finding :=
         (p.inputs.filterMap (funding ctx p)).all (fun t => decide (t.value ≤ maxMoney)))
     .amountOutOfRange
 
+/-- Amount checks while some input's funding is missing. The established inputs
+are a lower bound on the input total, so a total, fee or debit that already
+breaks a limit on that bound is a definite violation (§5.6). The fee is held to
+`feeCap`, which bounds `feeLimit` from above whatever the missing inputs are. -/
+def partialAmountFindings (ctx : Context) (p : Psbt) : List Finding :=
+  let est := sumValues (p.inputs.filterMap (funding ctx p))
+  let outSum := sumValues (p.outputs.map Output.txout)
+  if est ≤ maxMoney ∧ outSum ≤ maxMoney then
+    let fee := est - outSum
+    let debit := est - ownerReturn ctx p
+    let day24 := windowTotal ctx p day + debit
+    let day30 := windowTotal ctx p (30 * day) + debit
+    need (decide (fee ≤ ctx.rules.feeCap)) (.feeOverCap fee ctx.rules.feeCap) ++
+    need (decide (debit ≤ ctx.rules.paymentCap)) (.paymentCapExceeded debit) ++
+    need (decide (day24 ≤ ctx.rules.dayCap)) (.dayCapExceeded day24) ++
+    need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30)
+  else [.amountOutOfRange]
+
 /-- §5.2 per-payee caps. They depend only on outputs and history, so they also
 run when funding is missing. -/
 def payeeCapFindings (ctx : Context) (p : Psbt) : List Finding :=
@@ -673,7 +691,7 @@ def findings (ctx : Context) (p : Psbt) : List Finding :=
   p.outputs.flatMap (outputFindings ctx p) ++
   (match fundingAll ctx p with
    | some fs => amountFindings ctx p fs
-   | none => [])
+   | none => partialAmountFindings ctx p)
 
 /-- **The checker rules.** -/
 def check (ctx : Context) (p : Psbt) : Decision := verdict (findings ctx p)
