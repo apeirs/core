@@ -30,6 +30,9 @@ theorem reject_dominates : RejectDominatesStmt := fun _ _ _ h hs => verdict_reje
 theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
     txFindings ctx p = [] ∧
     intendedFindings ctx p = [] ∧
+    duplicateFindings p = [] ∧
+    rangeFindings ctx p = [] ∧
+    payeeCapFindings ctx p = [] ∧
     (∀ i ∈ p.inputs, inputFindings ctx p i = []) ∧
     (∀ o ∈ p.outputs, outputFindings ctx p o = []) ∧
     (match fundingAll ctx p with
@@ -37,7 +40,8 @@ theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
      | none => []) = [] := by
   have h' := (match_iff_no_findings ctx p).mp h
   simp only [findings, List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h'
-  exact ⟨h'.1.1.1.1.1, h'.1.1.1.1.2, h'.1.1.2, h'.1.2, h'.2⟩
+  exact ⟨h'.1.1.1.1.1.1.1, h'.1.1.1.1.1.1.2, h'.1.1.1.1.1.2, h'.1.1.1.1.2, h'.1.1.1.2,
+    h'.1.1.2, h'.1.2, h'.2⟩
 
 theorem locate_some {a : Account} {s : Bytes} {k : DerivedKey} (h : locate a s = some k) :
     k ∈ a.keys ∧ k.script = s ∧ k.index < bound a k.chain := by
@@ -85,7 +89,7 @@ theorem classify_cases (ctx : Context) (p : Psbt) (o : Output) :
 
 theorem match_outputs : MatchOutputsStmt := by
   intro ctx p h o ho
-  have hnil := (nil_parts h).2.2.2.1 o ho
+  have hnil := (nil_parts h).2.2.2.2.2.2.1 o ho
   unfold outputFindings at hnil
   simp only [List.append_eq_nil_iff] at hnil
   obtain ⟨⟨⟨_, _⟩, hcls⟩, _⟩ := hnil
@@ -118,9 +122,19 @@ theorem fundingAll_some {ctx : Context} {p : Psbt} {fs : List TxOut}
   · exact (Option.some.inj h).symm
   · contradiction
 
+theorem nodup_of_no_duplicates {p : Psbt} (h : duplicateFindings p = []) :
+    (p.inputs.map Input.prevout).Nodup := by
+  unfold duplicateFindings at h
+  simp only [List.map_eq_nil_iff, List.filter_eq_nil_iff, decide_eq_true_eq, Nat.not_lt] at h
+  rw [List.nodup_iff_count]
+  intro a
+  by_cases ha : a ∈ p.inputs.map Input.prevout
+  · exact h a ha
+  · rw [List.count_eq_zero_of_not_mem ha]; exact Nat.zero_le _
+
 theorem match_amounts : MatchAmountsStmt := by
   intro ctx p h
-  obtain ⟨_, _, hin, _, hamt⟩ := nil_parts h
+  obtain ⟨htx, _, hdup, _, hpc, hin, _, hamt⟩ := nil_parts h
   have hall : p.inputs.all (fun i => (funding ctx p i).isSome) = true := by
     rw [List.all_eq_true]
     intro i hi
@@ -151,11 +165,17 @@ theorem match_amounts : MatchAmountsStmt := by
       split at hamt
       · rename_i hle
         simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hamt
-        obtain ⟨⟨⟨⟨⟨⟨hfee, hpay⟩, hday⟩, hmonth⟩, hpayee⟩, hpd⟩, hpm⟩ := hamt
+        obtain ⟨⟨⟨hfee, hpay⟩, hday⟩, hmonth⟩ := hamt
         unfold feeLimit at hfee
-        rw [List.map_eq_nil_iff, List.filter_eq_nil_iff] at hpayee hpd hpm
+        unfold payeeCapFindings at hpc
+        simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.filter_eq_nil_iff] at hpc
+        obtain ⟨⟨hpayee, hpd⟩, hpm⟩ := hpc
+        unfold txFindings at htx
+        simp only [List.append_eq_nil_iff, need_nil] at htx
+        obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hni⟩, hno⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := htx
         refine ⟨hle, hg.1.2, Nat.le_trans hfee (Nat.min_le_right _ _),
-          Nat.le_trans hfee (Nat.min_le_left _ _), hpay, hday, hmonth, ?_, ?_, ?_⟩
+          Nat.le_trans hfee (Nat.min_le_left _ _), hpay, hday, hmonth, nodup_of_no_duplicates hdup,
+          by simpa using hni, by simpa using hno, ?_, ?_, ?_⟩
         · intro e he c hc
           have := hpayee e he
           simp only [hc, decide_eq_true_eq] at this
@@ -193,7 +213,7 @@ theorem relativeLock_ok {ctx : Context} {i : Input} (h : relativeLockFindings ct
 
 theorem match_silent_fields : MatchSilentFieldsStmt := by
   intro ctx p h
-  obtain ⟨htx, _, hin, _, _⟩ := nil_parts h
+  obtain ⟨htx, _, _, _, _, hin, _, _⟩ := nil_parts h
   unfold txFindings at htx
   simp only [List.append_eq_nil_iff, need_nil, beq_iff_eq] at htx
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hver⟩, hlt⟩, hrbf⟩, hsplit⟩ := htx
@@ -209,7 +229,7 @@ theorem match_silent_fields : MatchSilentFieldsStmt := by
 
 theorem match_payee_amounts : MatchPayeeAmountsStmt := by
   intro ctx p h
-  obtain ⟨_, hint, _, hout, _⟩ := nil_parts h
+  obtain ⟨_, hint, _, _, _, _, hout, _⟩ := nil_parts h
   refine ⟨?_, ?_⟩
   · intro o ho
     have hnil := hout o ho
@@ -219,14 +239,20 @@ theorem match_payee_amounts : MatchPayeeAmountsStmt := by
   · intro n a hi
     unfold intendedFindings at hint
     rw [hi] at hint
-    simp only at hint
-    cases hf : ctx.payees.find? (fun e => e.name == n) with
-    | none => rw [hf] at hint; simp at hint
-    | some e =>
-      rw [hf] at hint
-      simp only [need_nil, beq_iff_eq] at hint
-      have hp := List.find?_some hf
-      simp only [beq_iff_eq] at hp
-      exact ⟨e, List.mem_of_find?_eq_some hf, hp, hint⟩
+    simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.filter_eq_nil_iff] at hint
+    obtain ⟨hfind, hother⟩ := hint
+    refine ⟨?_, ?_⟩
+    · cases hf : ctx.payees.find? (fun e => e.name == n) with
+      | none => rw [hf] at hfind; simp at hfind
+      | some e =>
+        rw [hf] at hfind
+        simp only [need_nil, beq_iff_eq] at hfind
+        have hp := List.find?_some hf
+        simp only [beq_iff_eq] at hp
+        exact ⟨e, List.mem_of_find?_eq_some hf, hp, hfind⟩
+    · intro o ho e he
+      have := hother o ho
+      simp only [he, bne_iff_ne, ne_eq, Decidable.not_not] at this
+      exact this
 
 end Aegis.Checker

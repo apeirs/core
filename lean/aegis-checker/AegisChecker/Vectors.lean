@@ -549,6 +549,29 @@ def r_relative_lock_unknown_age : Vector :=
   ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
    .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
 
+/-- §5.6 precedence: output-only REJECT checks still run when an input's
+funding is missing, so they are not downgraded to HOLD. -/
+def r_missing_funding_over_max_money : Vector := ⟨ctx, psbt [wuOnly] [pay (maxMoney + 1)], .reject,
+  [.amountOutOfRange, .fundingMissing ⟨txid 1, 0⟩]⟩
+def r_missing_funding_payee_cap : Vector := ⟨ctx, psbt [wuOnly] [pay 199000], .reject,
+  [.payeeCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
+def r_missing_funding_payee_day_cap : Vector :=
+  ⟨ctxPayeeWindow (some 120000) none 7200, psbt [wuOnly] [pay 50000, change0], .reject,
+   [.payeeDayCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
+
+/-- An intended amount for one payee does not allow a second enrolled payee to
+be paid alongside it. Without an intended amount the same transaction is within
+every cap. -/
+def bobScript : Bytes := [0x00, 0x14] ++ List.replicate 20 0x44
+def bob : Payee :=
+  { name := "bob", scripts := [bobScript], enrolledAt := now - 30 * day, coolingOff := day,
+    cap := some 100000, dayCap := none, monthCap := none }
+def twoPayees : Psbt := psbt [in0] [pay 50000, pay 90000 bobScript, change0 59000]
+def r_intended_second_payee : Vector :=
+  ⟨{ ctx with payees := [payee, bob], intended := some ("payee", 50000) }, twoPayees, .reject,
+   [.unintendedPayee bobScript]⟩
+def r_two_payees_no_intent : Vector := ⟨{ ctx with payees := [payee, bob] }, twoPayees, .matched, []⟩
+
 theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
 theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
 theorem r_sighash_anyonecanpay_ok : r_sighash_anyonecanpay.passes = true := by decide +kernel
@@ -626,6 +649,11 @@ theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true :
 theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
 theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
+theorem r_missing_funding_over_max_money_ok : r_missing_funding_over_max_money.passes = true := by decide +kernel
+theorem r_missing_funding_payee_cap_ok : r_missing_funding_payee_cap.passes = true := by decide +kernel
+theorem r_missing_funding_payee_day_cap_ok : r_missing_funding_payee_day_cap.passes = true := by decide +kernel
+theorem r_intended_second_payee_ok : r_intended_second_payee.passes = true := by decide +kernel
+theorem r_two_payees_no_intent_ok : r_two_payees_no_intent.passes = true := by decide +kernel
 
 theorem r_malformed : checkDecoded ctx .malformed = .reject := rfl
 theorem r_unsupported : checkDecoded ctx .unsupported = .hold := rfl
@@ -743,7 +771,12 @@ def ruleVectors : List (String × Vector) := [
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),
   ("r_relative_lock_matured", r_relative_lock_matured),
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),
-  ("r_relative_lock_unknown_age", r_relative_lock_unknown_age)]
+  ("r_relative_lock_unknown_age", r_relative_lock_unknown_age),
+  ("r_missing_funding_over_max_money", r_missing_funding_over_max_money),
+  ("r_missing_funding_payee_cap", r_missing_funding_payee_cap),
+  ("r_missing_funding_payee_day_cap", r_missing_funding_payee_day_cap),
+  ("r_intended_second_payee", r_intended_second_payee),
+  ("r_two_payees_no_intent", r_two_payees_no_intent)]
 
 theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
   decide +kernel

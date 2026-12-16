@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 77 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 82 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -30,20 +30,20 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | §5.2 fee | `feeLimit` = min(rate × nominal vsize, absolute cap); `nominalVsize` per BIP 141 | REJECT |
 | §5.1#1 amounts | at least one input and output, every output at or above its dust threshold (`dustLimit`), values and totals within `maxMoney`, outputs ≤ inputs | REJECT |
 | §5.2 caps | debit per payment and per rolling 24 h and 30 days; each payee's total per payment and per rolling 24 h and 30 days, from `history` | REJECT |
-| §5.2 intended amount | `intendedFindings`: when the owner entered one, the named payee receives exactly that | REJECT |
+| §5.2 intended amount | `intendedFindings`: when the owner entered one, the named payee receives exactly that and no other enrolled payee is paid | REJECT |
 | §5.2 cooling-off, split change, version, locktime, RBF | `outputFindings`, `txFindings` | HOLD |
 | §5.2 relative timelock | `relativeLockFindings`: only a block-based lock no greater than the input's verified confirmations | REJECT; HOLD when confirmations are unknown |
 | §5.2 OP_RETURN and non-standard outputs | `scriptKind` | REJECT |
 | §5.3 windows | `bound`, `fresh` (a reservation by the same unsigned txid still counts as unused) | (as outputs and inputs) |
 | §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime | HOLD |
-| §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, else MATCH | |
+| §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, so missing evidence never hides a definite violation | |
 
 Proved in `RulesProofs.lean`, under the standard axioms only:
 
 - `match_iff_no_findings`, `reject_dominates`: §5.6 precedence.
 - `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off, or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
-- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps; and each payee's total is within its per-payment, 24-hour and 30-day caps.
-- `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives.
+- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps; each payee's total is within its per-payment, 24-hour and 30-day caps; inputs spend distinct outpoints; and there is at least one input and one output.
+- `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives, with no other enrolled payee paid.
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, any BIP 68 lock block-based and matured, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
 
 ## Trust boundary
@@ -60,7 +60,7 @@ These are marked so a reviewer can overrule them.
 
 **P01 answer key (§10).** Under the default settings every P01 case except two ends in REJECT or HOLD. Case 04 (50,000 raised to 58,000 inside every cap) and case 21 (RBF signalled) MATCH by design: the owner catches 04 on the phone summary, and fee bumping cannot redirect funds. `r_intended_amount` shows 04 becoming REJECT once the owner enters an intended amount, and `r_rbf_disallowed` shows 21 becoming HOLD once the owner turns RBF off.
 
-1. **Intended amount** binds the total paid to the named payee in this transaction. An intended amount for a name not in the payee book is REJECT.
+1. **Intended amount** binds the total paid to the named payee in this transaction, and no other enrolled payee may be paid alongside it. An intended amount for a name not in the payee book is REJECT.
 2. **Per-payee rolling caps** use each approval's recorded per-payee totals (`Approval.paid`), counted like the debit caps.
 3. **`NON_WITNESS_UTXO` disagreeing with the chain source** is REJECT. §5.1#2 only names disagreements involving `WITNESS_UTXO`.
 4. **BIP 68 locks** are REJECT whatever the transaction version. With version 1 they have no effect, but version 1 is HOLD anyway.

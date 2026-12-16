@@ -279,6 +279,7 @@ inductive Finding where
   -- Added with spec v0.2 revisions (REJECT)
   | dustOutput (s : Bytes)
   | intendedAmountMismatch (name : String)
+  | unintendedPayee (s : Bytes)
   | payeeDayCapExceeded (name : String)
   | payeeMonthCapExceeded (name : String)
   deriving DecidableEq, Repr
@@ -579,18 +580,32 @@ def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :
       need (decide (fee ≤ feeLimit ctx p)) (.feeOverCap fee (feeLimit ctx p)) ++
       need (decide (debit ≤ ctx.rules.paymentCap)) (.paymentCapExceeded debit) ++
       need (decide (day24 ≤ ctx.rules.dayCap)) (.dayCapExceeded day24) ++
-      need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30) ++
-      (ctx.payees.filter (fun e => match e.cap with
-          | some c => decide (c < paidTo p e)
-          | none => false)).map (fun e => .payeeCapExceeded e.name) ++
-      (ctx.payees.filter (fun e => match e.dayCap with
-          | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e)
-          | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
-      (ctx.payees.filter (fun e => match e.monthCap with
-          | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e)
-          | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
+      need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30)
     else [.outputsExceedInputs]
   else [.amountOutOfRange]
+
+/-- Range checks that need no complete funding: every output, the output total
+and every input whose funding is established. They run even when another
+input's funding is missing, so a definite violation is never hidden behind a
+HOLD (§5.6). -/
+def rangeFindings (ctx : Context) (p : Psbt) : List Finding :=
+  need (p.outputs.all (fun o => decide (o.txout.value ≤ maxMoney)) &&
+        decide (sumValues (p.outputs.map Output.txout) ≤ maxMoney) &&
+        (p.inputs.filterMap (funding ctx p)).all (fun t => decide (t.value ≤ maxMoney)))
+    .amountOutOfRange
+
+/-- §5.2 per-payee caps. They depend only on outputs and history, so they also
+run when funding is missing. -/
+def payeeCapFindings (ctx : Context) (p : Psbt) : List Finding :=
+  (ctx.payees.filter (fun e => match e.cap with
+      | some c => decide (c < paidTo p e)
+      | none => false)).map (fun e => .payeeCapExceeded e.name) ++
+  (ctx.payees.filter (fun e => match e.dayCap with
+      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e)
+      | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
+  (ctx.payees.filter (fun e => match e.monthCap with
+      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e)
+      | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
 
 /-! ## Transaction-level rules -/
 
@@ -622,26 +637,32 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (ctx.rules.allowRbf || !signalsRbf p) .rbfNotAllowed ++
   need ((p.outputs.filter (isChange ctx p)).length ≤ 1) .splitChange
 
+/-- One finding for each input whose outpoint appears more than once. -/
 def duplicateFindings (p : Psbt) : List Finding :=
   let ops := p.inputs.map Input.prevout
-  ((ops.zip (List.range ops.length)).filter
-    (fun x => (ops.take x.2).contains x.1)).map (fun x => .duplicateInput x.1)
+  (ops.filter (fun o => decide (1 < ops.count o))).map .duplicateInput
 
 /-- §5.2 intended amount: when the owner entered one, the named payee must be
-enrolled and receive exactly that amount in this transaction. -/
+enrolled and receive exactly that amount in this transaction, and no other
+enrolled payee may be paid alongside it. -/
 def intendedFindings (ctx : Context) (p : Psbt) : List Finding :=
   match ctx.intended with
   | none => []
   | some (n, a) =>
-    match ctx.payees.find? (fun e => e.name == n) with
-    | some e => need (paidTo p e == a) (.intendedAmountMismatch n)
-    | none => [.intendedAmountMismatch n]
+    (match ctx.payees.find? (fun e => e.name == n) with
+     | some e => need (paidTo p e == a) (.intendedAmountMismatch n)
+     | none => [.intendedAmountMismatch n]) ++
+    (p.outputs.filter (fun o => match payeeOf ctx o.txout.script with
+        | some e => e.name != n
+        | none => false)).map (fun o => .unintendedPayee o.txout.script)
 
 /-- Every finding, in a fixed order. -/
 def findings (ctx : Context) (p : Psbt) : List Finding :=
   txFindings ctx p ++
   intendedFindings ctx p ++
   duplicateFindings p ++
+  rangeFindings ctx p ++
+  payeeCapFindings ctx p ++
   p.inputs.flatMap (inputFindings ctx p) ++
   p.outputs.flatMap (outputFindings ctx p) ++
   (match fundingAll ctx p with
@@ -688,7 +709,9 @@ def MatchOutputsStmt : Prop :=
 
 /-- On MATCH every input is funded by established evidence that pays one of the
 owner's derived scripts, the fee is within both fee caps, and the debit is
-within the per-payment and rolling caps and every payee within its own cap. -/
+within the per-payment and rolling caps and every payee within its own cap.
+Inputs spend distinct outpoints, so no funding output is counted twice, and
+there is at least one input and one output. -/
 def MatchAmountsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
     ∃ fs, fundingAll ctx p = some fs ∧
@@ -701,6 +724,7 @@ def MatchAmountsStmt : Prop :=
       sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∧
       windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∧
       windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∧
+      (p.inputs.map Input.prevout).Nodup ∧ p.inputs ≠ [] ∧ p.outputs ≠ [] ∧
       (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c) ∧
       (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c → payeeWindowTotal ctx p e day + paidTo p e ≤ c) ∧
       (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
@@ -717,11 +741,13 @@ def MatchSilentFieldsStmt : Prop :=
     (ctx.rules.allowRbf = false → signalsRbf p = false)
 
 /-- On MATCH every output is at or above its dust threshold, and an intended
-amount the owner entered is exactly what the named enrolled payee receives. -/
+amount the owner entered is exactly what the named enrolled payee receives,
+with no other enrolled payee paid. -/
 def MatchPayeeAmountsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
     (∀ o ∈ p.outputs, dustLimit (scriptKind o.txout.script) ≤ o.txout.value) ∧
     (∀ n a, ctx.intended = some (n, a) →
-      ∃ e ∈ ctx.payees, e.name = n ∧ paidTo p e = a)
+      (∃ e ∈ ctx.payees, e.name = n ∧ paidTo p e = a) ∧
+      ∀ o ∈ p.outputs, ∀ e, payeeOf ctx o.txout.script = some e → e.name = n)
 
 end Aegis.Checker

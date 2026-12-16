@@ -215,7 +215,27 @@
   {"name": "r_relative_lock_unknown_age",
    "decision": "HOLD",
    "because":
-   ["Aegis.Checker.Finding.relativeLockAge { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]}],
+   ["Aegis.Checker.Finding.relativeLockAge { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_missing_funding_over_max_money",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.amountOutOfRange",
+    "Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_missing_funding_payee_cap",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.payeeCapExceeded \"payee\"",
+    "Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_missing_funding_payee_day_cap",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.payeeDayCapExceeded \"payee\"",
+    "Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_intended_second_payee",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.unintendedPayee [0, 20, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68]"]},
+  {"name": "r_two_payees_no_intent", "decision": "MATCH", "because": []}],
  "p01_vectors":
  [{"name": "p01_00", "decision": "MATCH", "because": []},
   {"name": "p01_01",
