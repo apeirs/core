@@ -131,10 +131,10 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 
 ### 5.1 Structural checks
 
-1. Parse the complete PSBT. Reject duplicate keys, trailing data, nonminimal lengths and inconsistent counts. Reconstruct the unsigned transaction from the actual fields.
+1. Parse the complete PSBT. Reject duplicate keys, duplicate input outpoints, trailing data, nonminimal lengths and inconsistent counts. Reconstruct the unsigned transaction from the actual fields.
 2. Establish every input's funding output (amount and script) from evidence the computer cannot forge:
    - **SegWit v0 and legacy inputs (P2WPKH, P2SH-P2WPKH, P2PKH).** A BIP 143 signature commits only to its own input's amount, so a computer that lies about other inputs' amounts across two signing rounds can collect signatures for a transaction with a hidden large fee. Require `NON_WITNESS_UTXO` for every such input, check that its hash equals the input's previous txid, and take the amount and script from its output at the input's index. When `WITNESS_UTXO` is also present it must equal that output byte for byte. Without `NON_WITNESS_UTXO`, accept the amount and script only from the phone's own chain source (§5.5). Otherwise HOLD.
-   - **Taproot inputs (P2TR).** A BIP 341 signature commits to every input's amount and script, so a false `WITNESS_UTXO` only produces an invalid signature. `WITNESS_UTXO` is enough for the fee check, provided every input of the transaction is Taproot. A transaction that mixes Taproot and SegWit v0 inputs applies the v0 rule to its v0 inputs.
+   - **Taproot inputs (P2TR).** A BIP 341 signature commits to every input's amount and script, so a false `WITNESS_UTXO` only produces an invalid signature. `WITNESS_UTXO` is enough only when every input of the transaction is Taproot. If any input is SegWit v0 or legacy, every input, Taproot ones included, needs hash-checked `NON_WITNESS_UTXO` or the phone's own chain source. Otherwise a computer could pair a valid v0 signature with a foreign input whose `WITNESS_UTXO` falsely claims an owner script, then replace that input's witness with its own.
 3. Require every input to be the owner's: its script must equal one the phone derives from the enrolled account within the account's derivation bounds (§5.3), which include every used index. Inputs the owner does not own are outside this version: HOLD.
 4. Classify every output as **payee** (exact script in the payee book), **change** (exact script of an unused internal address within the change window, §5.3), **self** (exact script of an unused external address within the receive gap limit) or **unknown**. A change or self script must also differ from every script the transaction spends. Self outputs send money back to the owner. They need no payee enrollment and count as no debit, but every other rule still applies. Self outputs are allowed only in a transaction with no payee output (a transfer to the owner's own wallet, such as the emergency spend in §7). In a payment, the only owner output allowed is change on the internal chain, so a payment that returns money to a receive address (such as change to 0/7) is REJECT.
 5. Treat an absent `SIGHASH_TYPE` as `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for Taproot), which is how signers treat it. Accept only those values. Any other sighash type is REJECT.
@@ -157,7 +157,7 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | Every output is payee, change or self, as classified in §5.1 | On, cannot be turned off | REJECT, showing the unknown address |
 | Payee in cooling-off period | 24 h | HOLD until it ends |
 | Per-payee cap: total paid to that payee. Per-payment and rolling 24 h and 30-day caps: total debit, meaning verified inputs minus change and self outputs (payee outputs plus fee). | Owner sets; app proposes caps from history | REJECT above cap |
-| Fee | At most min(owner cap in sat/vB × minimum vsize, absolute cap). The minimum vsize is the unsigned transaction plus the smallest witness a standard signer produces for the enrolled descriptor's key-path spend (64-byte Schnorr signature for BIP86; 71-byte low-R ECDSA signature with sighash byte plus 33-byte key for BIP84). Using the smallest size never underestimates the fee rate. §5.4 rechecks the rate on the exact signed size. | REJECT above cap |
+| Fee | At most min(owner cap in sat/vB × minimum vsize, absolute cap). The vsize is the nominal key-path size for the enrolled descriptor, computed as ceil(weight / 4) under BIP 141: the unsigned transaction plus a 64-byte Schnorr signature for BIP86, or a 71-byte low-R ECDSA signature (sighash byte included) plus a 33-byte key for BIP84. It must never be computed from the largest possible witness, which would loosen the cap. An honest ECDSA signature is occasionally a byte or two shorter, so the true rate can exceed the cap by under 1%. §5.4 rechecks the fee against the same nominal size once it has verified that every witness is a canonical single-key witness. | REJECT above cap |
 | Change goes to an unused internal address within the change window | Window = next 20 indices after the highest used internal index | REJECT outside the window, including far indices such as 1/999999 |
 | At most one change output | On | HOLD if more (split change) |
 | Transaction version | 2 | HOLD otherwise |
@@ -166,7 +166,7 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | Replace-by-fee signalling | Owner choice, default allowed | HOLD if the owner disallowed it |
 | OP_RETURN and other non-standard outputs | None | REJECT |
 
-Rolling-window caps count payments the phone has approved. In Mode R they are counted when the phone releases the PSBT to the signer, since the signer's result can be broadcast without coming back to the phone. In Mode C and in Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast, so it counts each approval as spent until a later check of the chain shows otherwise. This errs toward refusing.
+Rolling-window caps count payments the phone has approved. In Mode R they are counted when the phone releases the PSBT to the signer, since the signer's result can be broadcast without coming back to the phone. In Mode C and in Mode G without broadcast by the phone, the phone cannot know whether an approved payment was broadcast. In every mode an approval stays counted until its window expires, unless one of its inputs is confirmed spent by a different transaction. Seeing its inputs still unspent proves nothing, because the computer may be holding the signed transaction to broadcast later. This errs toward refusing.
 
 ### 5.3 Address windows
 
@@ -179,11 +179,11 @@ The window defaults to 20 on both chains (the receive gap limit and the change w
 
 ### 5.4 Signed-transaction checks (Gate and Relay return)
 
-1. In Relay mode the signer returns a signed PSBT. The phone finalizes it itself (for the first release: a witness of signature and key for P2WPKH, a single signature for P2TR key path) and does not trust finalized fields from elsewhere.
+1. In Relay mode the signer returns a signed PSBT, a finalized PSBT or a raw signed transaction (some QR signers finalize on the device to shorten the QR). The phone extracts the signature and key from `PARTIAL_SIG`, `TAP_KEY_SIG`, `FINAL_SCRIPTWITNESS` or the raw witness, builds the final witness itself (signature and key for P2WPKH, one signature for P2TR key path) and re-verifies it from scratch under steps 2 and 4.
 2. With an approved PSBT: for native SegWit inputs every scriptSig must be empty, and the witness-stripped signed transaction must equal the approved unsigned transaction byte for byte. When P2SH-P2WPKH and P2PKH land, the scriptSig must equal the one the phone builds for that input (redeem script, or signature and key) before the comparison, with those scriptSigs cleared.
 3. Without one (Gate with Suite or Live): run every check in §5.1 and §5.2 on the signed transaction itself, using funding outputs from the phone's own chain source.
 4. Verify every input signature against its funding output (script and amount). Each witness must have the canonical item count for its type (two for P2WPKH, one for P2TR key path). Each ECDSA signature must end in `SIGHASH_ALL` (0x01). Each Schnorr signature must be 64 bytes (`SIGHASH_DEFAULT`) or 65 bytes ending in 0x01. Any other sighash flag is REJECT, since it would let a later party change outputs. Reject any invalid or missing witness.
-5. Recheck the fee rate on the exact signed vsize.
+5. Recheck the fee cap against the nominal vsize from §5.2. The fee itself is fixed by the inputs and outputs.
 
 ### 5.5 Chain state
 
