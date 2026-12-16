@@ -3,42 +3,21 @@ import json
 from pathlib import Path
 from embit.hashes import double_sha256
 from embit.networks import NETWORKS
+from policy import Decision
 from verify import BASE, NETWORK, parse, pre_sign, post_sign, require
-from wire import fields, path, decode, receive
+from wire import build_tx_table, decode, receive
 
 
 def table(unsigned, funding, intent):
     tx, prev = parse(unsigned), parse(funding)
-    header = fields((1,len(tx.vout)),(2,len(tx.vin)),(3,NETWORK.capitalize().encode()),
-                    (4,tx.version),(5,tx.locktime),(11,0),(12,0),(13,1))
-    rows = {}
-    def add(kind, index, data, old=False):
-        detail = b'' if index is None else fields((1,index))
-        if old:
-            detail += fields((2,prev.txid()))
-        rows[kind,detail] = fields((1,data))
-
-    add(2,None,fields((1,prev.version),(4,prev.locktime),(6,len(prev.vin)),
-                      (7,len(prev.vout)),(9,0)),True)
-    for i,v in enumerate(prev.vin):
-        item = fields((2,v.txid),(3,v.vout),(4,v.script_sig.data),
-                      (5,v.sequence),(6,0),(20,0))
-        add(0,i,fields((2,item)),True)
-    for i,o in enumerate(prev.vout):
-        add(1,i,fields((3,fields((1,o.value),(2,o.script_pubkey.data)))),True)
-    for i,v in enumerate(tx.vin):
-        require(v.txid == prev.txid(), 'fixture funding')
-        item = path(1,intent['inputs'][i]['path']) + fields(
-            (2,v.txid),(3,v.vout),(5,v.sequence),(6,3),(8,prev.vout[v.vout].value),(20,0))
-        add(0,i,fields((2,item)))
-    for i,o in enumerate(tx.vout):
-        if o.script_pubkey.data == bytes.fromhex(intent['recipient_script']):
-            address = o.script_pubkey.address(NETWORKS[NETWORK])
-            item = fields((1,address.encode()),(3,o.value),(4,0))
-        else:
-            item = path(2,BASE+[1,intent['change_index']])+fields((3,o.value),(4,4))
-        add(1,i,fields((5,item)))
-    return header,rows
+    return build_tx_table(
+        tx,
+        prev,
+        intent,
+        BASE,
+        NETWORK,
+        lambda spk: spk.address(NETWORKS[NETWORK]),
+    )
 
 
 class Exchange:
@@ -74,7 +53,9 @@ class Exchange:
         return self.rows[key]
 
 
-def sign(call, approved, funding, intent):
+def sign(call, decision, candidate, funding, intent):
+    require(isinstance(decision, Decision), 'decision required')
+    approved = decision.before_sign(candidate)
     x = Exchange(approved,funding,intent)
     recording = []
     kind, data = 15,x.header

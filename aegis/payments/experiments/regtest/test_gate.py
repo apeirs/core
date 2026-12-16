@@ -211,6 +211,29 @@ class Gate(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(self.r)
 
+    def test_sign_requires_matching_decision(self):
+        from adapter import sign
+        from policy import Decision
+
+        called = False
+
+        def forbidden_call(*_args):
+            nonlocal called
+            called = True
+            raise AssertionError('call must not run when Decision gate refuses')
+
+        funding = bytes.fromhex(self.r['funding'])
+        match_decision = self.assess()
+        for bad_decision, cand in [
+            (self.approved, self.approved),
+            (Decision('hold', 'missing evidence'), self.approved),
+            (Decision('reject', 'policy violation'), self.approved),
+            (match_decision, flip(self.approved, -1)),
+        ]:
+            with self.assertRaises(ValueError):
+                sign(forbidden_call, bad_decision, cand, funding, self.intent)
+        self.assertFalse(called)
+
 
 if __name__ == '__main__':
     unittest.main()
