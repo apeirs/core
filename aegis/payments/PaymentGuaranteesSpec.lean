@@ -191,18 +191,52 @@ def KernelContract (decode : Bytes → Option Facts)
             r.fee = none ∧ r.debit = none ∧ r.approved = none
   | some t => t.raw = raw ∧ DecisionContract i e t r
 
--- Reference decoding and validation functions must be fixed independently of
--- the candidate. A malformed or unsupported input must never reach the signer.
-def PaymentContract (decode : Bytes → Option Facts)
-    (readView : Bytes → Option View) (strip : Bytes → Option Bytes)
-    (allSignatures : Evidence → Bytes → Prop)
+-- Outpoints and outputs of the supported unsigned profile (P1 and P3 shape).
+def InProfile (refs : List Point) (outs : List Output) : Prop :=
+  refs.Nodup ∧ 1 ≤ refs.length ∧ refs.length ≤ 3 ∧
+  (∀ pt ∈ refs, pt.1.length = 32 ∧ pt.2 < 4294967296) ∧
+  outs.length = 2 ∧ (∀ o ∈ outs, isP2wpkh o.script ∧ 0 < o.sats ∧ o.sats ≤ Limit)
+
+-- Reference functions, fixed independently of the candidate, with the
+-- assumptions that bind them to Bitcoin bytes. Without these a decoder that
+-- returns `none` everywhere, or a signature oracle that accepts nothing, would
+-- make the contract hold for a candidate that never pays. `serialize` is the
+-- canonical non-witness encoding of the profile (version 2, final sequences,
+-- empty scriptSigs, locktime 0). Soundness of `allSignatures` (it accepts only
+-- valid BIP 143 witnesses over the bound coins) is a cryptographic assumption
+-- stated here, not proved.
+structure Reference where
+  decode : Bytes → Option Facts
+  serialize : List Point → List Output → Bytes
+  readView : Bytes → Option View
+  render : View → Bytes
+  strip : Bytes → Option Bytes
+  allSignatures : Evidence → Bytes → Prop
+  -- Decoding never invents bytes, and every profile transaction decodes to its fields.
+  decode_raw : ∀ raw t, decode raw = some t → t.raw = raw
+  decode_profile : ∀ refs outs, InProfile refs outs →
+    decode (serialize refs outs) = some ⟨serialize refs outs, refs, outs, 2, 0,
+      List.replicate refs.length 4294967295, true, true⟩
+  -- A profile result names the only bytes that encode it.
+  decode_faithful : ∀ raw t, decode raw = some t → InProfile t.refs t.outputs →
+    t.version = 2 → t.locktime = 0 → t.emptyScripts = true → t.noWitness = true →
+    t.sequences = List.replicate t.refs.length 4294967295 →
+    raw = serialize t.refs t.outputs
+  -- The summary reader is canonical: one encoding per View, nothing extra.
+  readView_render : ∀ v, readView (render v) = some v
+  readView_canonical : ∀ b v, readView b = some v → b = render v
+  -- An honest signer can complete any payment that satisfies P1-P3.
+  signable : ∀ i e t r, Valid i e t r → ∃ s, strip s = some t.raw ∧ allSignatures e s
+
+-- A malformed or unsupported input must never reach the signer.
+def PaymentContract (ref : Reference)
     (i : Instruction) (e : Evidence) (raw rendered : Bytes)
     (r : Report) (x : Execution) : Prop :=
-  KernelContract decode i e raw r ∧
-  match decode raw with
-  | none => Presentation e.network [] [] r rendered readView ∧
+  KernelContract ref.decode i e raw r ∧
+  match ref.decode raw with
+  | none => Presentation e.network [] [] r rendered ref.readView ∧
             x.requested = none ∧ x.returned = none ∧ x.submitted = none
-  | some t => Presentation e.network t.refs t.outputs r rendered readView ∧
-              ExecutionIntegrity t e r x strip allSignatures
+  | some t => Presentation e.network t.refs t.outputs r rendered ref.readView ∧
+              ExecutionIntegrity t e r x ref.strip ref.allSignatures
 
 end Aegis.Payment
