@@ -6,7 +6,6 @@ import unittest
 from embit.transaction import Transaction
 from embit.script import Script
 from adapter import check
-from wire import decode, receive
 from verify import BASE, descriptors, pre_sign, post_sign
 
 
@@ -153,12 +152,12 @@ class Gate(unittest.TestCase):
     def test_adapter_paths(self):
         self.select('three.json')
         # Substitute a different internal child in a host acknowledgement only.
-        from wire import path
-        old = path(1,BASE+[1,0])
-        new = path(1,BASE+[1,1])
+        # address_n (field 1) = 84'/1'/0'/1/0 versus 84'/1'/0'/1/1, as hand-encoded varints.
+        account = '08d480808008' '088180808008' '088080808008'
+        old, new = account+'0801'+'0800', account+'0801'+'0801'
         for pair in self.r['packets']:
-            if pair[0] == 'host' and old.hex() in pair[1]:
-                pair[1] = pair[1].replace(old.hex(),new.hex())
+            if pair[0] == 'host' and old in pair[1]:
+                pair[1] = pair[1].replace(old,new)
                 with self.assertRaisesRegex(ValueError,'acknowledgement mismatch'):
                     check(self.r)
                 return
@@ -198,13 +197,27 @@ class Gate(unittest.TestCase):
                 return
         self.fail('fixture has no TxAck')
 
-    def test_wire_bounds(self):
-        for raw in ('088000', '08010802', '0a02ff', '00ff'):
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
-                decode(bytes.fromhex(raw))
-        for raw in (bytes(64), b'?##'+bytes(2)+(4097).to_bytes(4,'big')+bytes(55)):
-            with self.assertRaises(ValueError):
-                receive(lambda: raw)
+    def test_device_framing(self):
+        # A device packet without the ?## magic must stop the trezorlib replay.
+        for pair in self.r['packets']:
+            if pair[0] == 'device':
+                pair[1] = '00' + pair[1][2:]
+                with self.assertRaisesRegex(ValueError, 'session replay'):
+                    check(self.r)
+                return
+        self.fail('fixture has no device packet')
+
+    def test_altered_device_signature(self):
+        # Flip one bit of a recorded device signature. The replayed session must not agree.
+        sig = Transaction.parse(self.signed).vin[0].witness.items[0][:-1]
+        part = sig[8:16].hex()
+        for pair in self.r['packets']:
+            if pair[0] == 'device' and part in pair[1]:
+                pair[1] = pair[1].replace(part, flip(sig[8:16], 0).hex())
+                with self.assertRaisesRegex(ValueError, 'wire'):
+                    check(self.r)
+                return
+        self.fail('fixture has no device signature')
 
     def test_incomplete(self):
         self.r['packets'].pop()

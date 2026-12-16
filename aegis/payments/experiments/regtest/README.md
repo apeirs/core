@@ -6,7 +6,7 @@ The host evaluates an instruction before calling SignTx. After signing, it check
 
 ## Reproduce
 
-Run `bash replay.sh` here with Python 3.12 and curl. This checks the committed recordings and negative controls. For completely offline replay set AEGIS_CACHE to an absolute directory containing embit-0.8.0.tar.gz. Otherwise the script fetches the pinned source archive from PyPI.
+Run `bash replay.sh` here with Python 3.12 and curl. This checks the committed recordings and negative controls. For completely offline replay set AEGIS_CACHE to an absolute directory containing embit-0.8.0.tar.gz and the wheels pinned in [requirements-trezor.txt](requirements-trezor.txt). Otherwise the script fetches them from PyPI.
 
 For fresh confirmations on disposable Linux x86_64 with glibc, SDL2, SDL2_image, tar and sha256sum, supply an independently obtained [T2T1 2.10.0](https://data.trezor.io/dev/firmware/releases/emulators-new/T2T1/trezor-emu-core-T2T1-v2.10.0) test target.
 
@@ -20,9 +20,9 @@ The live run checks the emulator digest and fetches and checks [Core 29.0](https
 
 [dependency.py](dependency.py) checks the reviewed MIT notice, archive digest, allowlist and absence of declared runtime dependencies. The isolated interpreter loads only the selected Python sources of embit 0.8.0 and skips site packages, build hooks and bundled native backends. This experiment trusts Python, the host and those sources. The pure Python backend is for public fixture verification and synthetic tests only.
 
-Existing recordings were made with tooling that imported trezor and python-bitcoinlib. Neither package is required now. The optional firmware emulator is a separate interoperability target. We neither import nor distribute it. Its own terms still apply. This design proposes no license exception.
+The harness talks to the emulator through the unmodified [trezor](https://pypi.org/project/trezor/) package (trezorlib 0.20.2, LGPL-3.0-only). It has no Trezor wire or protobuf code of its own. The written exception in [Constitution §3.1](../../../../CONSTITUTION.md) covers this directory only. replay.sh installs trezorlib and its requirements from hash-pinned wheels into a throwaway virtual environment. `dependency.py --audit` then checks that the installed set equals the lock and that each licence is in the deny.toml allowlist or named in the exception (trezor and libusb1 under LGPL, certifi under MPL-2.0, cffi under MIT-0, typing-extensions under PSF-2.0). Nothing is vendored or redistributed. Only adapter.py and emulator.py may import trezorlib, and the required repository test job fails if any other file in the repository imports it. Product code must not rely on this exception. The optional firmware emulator is a separate interoperability target that we neither import nor distribute. Its own terms still apply.
 
-The narrow packet-framing and message-table codec in [wire.py](wire.py) and [adapter.py](adapter.py) is isolated test tooling clean-room re-implemented under Constitution §3.1 in a separate clean-room session (`5aec8ddcf9d8e4b48d2addf2858c2267`, Python 3.12 standard library only, with zero exposure to `trezorlib`, `trezor-firmware` source, or prior codec code) from a behavioral specification of public binary interface facts only: Protocol Buffers wire types 0 (minimal unsigned base-128 varint) and 2 (length-delimited bytes), 64-byte `?##` HIDv1 transport framing (`size <= 4096`), public [2.10.0 message IDs and field numbers](https://github.com/trezor/trezor-firmware/tree/core/v2.10.0/common/protob) (`Initialize=0`, `Success=2`, `Failure=3`, `GetPublicKey=11`, `PublicKey=12`, `LoadDevice=13`, `SignTx=15`, `Features=17`, `TxRequest=21`, `TxAck=22`, `ButtonRequest=26`, `ButtonAck=27`, `GetAddress=29`, `Address=30`, `DebugLinkDecision=100`), and the observable fixture bytes in `one.json`, `fixture.json`, and `three.json`. `adapter.check` verifies byte-for-byte replay equality across all three recordings.
+Offline replay runs each recording through trezorlib itself. A recorded transport serves the device packets and requires every host packet trezorlib writes for the approved bytes to equal the recording. The recorded device replies must then yield exactly the signed transaction and its signatures.
 
 ## The checked boundary
 
@@ -33,7 +33,7 @@ The narrow packet-framing and message-table codec in [wire.py](wire.py) and [ada
 * The unsigned profile requires version 2, locktime zero, final sequences, empty scriptSigs, no witness, one to three distinct inputs and exactly one payment plus one change output in either order. Fee is input total minus output total. Debit is input total minus owned change. The chosen output order is frozen at match.
 * `post_sign(approved, previous, signed)` checks exact witness-stripped identity, previous hashes and selected outputs, compressed public keys and each BIP143 SIGHASH_ALL signature. Version, sequence and locktime are already bound by byte identity. It cannot stop use of a signature already released.
 
-[run.py](run.py) creates synthetic instructions and funds, runs the checks around the emulator and verifies mempool acceptance, confirmation and inclusion. [adapter.py](adapter.py) checks recorded messages and result chunks separately. The adapter is outside the checked core. No firmware protocol theorem is assumed.
+[run.py](run.py) creates synthetic instructions and funds, runs the checks around the emulator and verifies mempool acceptance, confirmation and inclusion. [adapter.py](adapter.py) replays recorded sessions through trezorlib and checks the result chunks and signatures separately. The adapter is outside the checked core. No firmware protocol theorem is assumed.
 
 ## Public observations
 

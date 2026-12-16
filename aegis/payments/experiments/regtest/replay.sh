@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline by default after acquiring the reviewed MIT package.
+# Offline by default after acquiring the reviewed MIT package and the locked trezor wheels.
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -15,8 +15,18 @@ obtain() {
 name=embit-0.8.0.tar.gz
 obtain "$name" "https://files.pythonhosted.org/packages/83/88/b054b00ade6d2a41749e15976cdcec4b7ec4656ac1cb917ce3de395528d1/$name"
 python3 -I -B -S "$src/dependency.py" "$name" "$work/deps"
+# trezorlib (LGPL-3.0-only) and its locked requirements go into a throwaway environment
+# under the Constitution §3.1 exception for this directory. Nothing is vendored.
+python3 -I -m venv "$work/venv"
+py="$work/venv/bin/python"
+wheels=(--require-hashes --no-deps --only-binary=:all: --no-cache-dir -r "$src/requirements-trezor.txt")
+if [[ -n ${AEGIS_CACHE:-} ]]; then
+  wheels+=(--no-index --find-links "$AEGIS_CACHE")
+fi
+"$py" -I -m pip install -q --disable-pip-version-check "${wheels[@]}"
+"$py" -I -B "$src/dependency.py" --audit
 run() {
-  python3 -I -B -S -c '
+  "$py" -I -B -c '
 import runpy, sys
 src, module, deps = sys.argv[1:]
 sys.path[:0] = [src, deps]

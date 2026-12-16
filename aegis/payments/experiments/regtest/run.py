@@ -27,16 +27,16 @@ def spk(address):
     return result.data
 
 
-def trial(rpc, call, case):
+def trial(rpc, session, case):
     plan = CASES[case]
     intent = dict(network=NETWORK, recipient_script=(bytes([0,20])+bytes(range(1,21))).hex(),
                   amount=50000, fee_cap=1000, debit_cap=51000)
-    account = public(call,BASE,account=True)
+    account = public(session,BASE,account=True)
 
     def derive(branch, index):
         desc = rpc('getdescriptorinfo', f'wpkh({account}/{branch}/{index})')['descriptor']
         address, = rpc('deriveaddresses', desc)
-        require(address == public(call,BASE+[branch,index]), 'derivation disagreement')
+        require(address == public(session,BASE+[branch,index]), 'derivation disagreement')
         return address
 
     rpc('createwallet','miner')
@@ -89,7 +89,7 @@ def trial(rpc, call, case):
     proposal_raw = proposal.serialize()
     decision = pre_sign(intent, descriptor, evidence, proposal_raw)
     approved = decision.before_sign(proposal_raw)
-    signed,packets = sign(call,decision,proposal_raw,bytes.fromhex(prevhex),intent)
+    signed,_,packets = sign(session,decision,proposal_raw,bytes.fromhex(prevhex),intent)
     # Check the originally approved bytes before consulting the session recording.
     tx = post_sign(approved, evidence, signed)
     record = dict(instruction=intent, descriptor=descriptor, account=account, funding=prevhex, funding_block=block, change_index=index,
@@ -126,8 +126,8 @@ def main(root, case):
         require(rpc('getblockchaininfo')['chain'] == 'regtest' and
                 rpc('getnetworkinfo')['version'] == 290000 and
                 not rpc('getnetworkinfo')['networkactive'], 'isolated Core 29.0 required')
-        with emulator(root) as call:
-            return trial(rpc,call,case)
+        with emulator(root) as session:
+            return trial(rpc,session,case)
     finally:
         node.terminate()
         node.wait(timeout=30)
