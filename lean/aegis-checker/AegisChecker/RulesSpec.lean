@@ -1,0 +1,627 @@
+/-!
+# Aegis phone verifier: the checker rules
+
+This file states, as one executable Lean definition, what the phone verifier in
+`aegis/phone-verifier.md` (v0.2, §5.1–§5.3, §5.5, §5.6) means by a safe payment.
+`check ctx psbt` returns `matched`, `hold` or `reject` for one decoded PSBT under
+the owner's enrolled account, payee book, rules, approval history and chain state.
+
+What is in scope here: payee, change and self classification, address windows,
+fee and fee-rate caps, per-payment, per-payee and rolling caps, the PSBT key
+allowlist, funding-evidence rules, sighash types, derivation-metadata
+cross-checks, version, absolute and relative timelocks, RBF and chain-data age.
+
+What stays outside, as obligations of the code that builds the inputs:
+
+* Byte parsing (§5.1#1): duplicate keys, trailing data, non-minimal lengths and
+  count mismatches. A decoder that finds one returns `DecodeResult.malformed`.
+* Hashing: `PrevTx.txid` and `Psbt.txid` are hashes the decoder computed from
+  the bytes it read, never values copied from a wallet.
+* BIP32 derivation: `Account.keys` is the phone's own derivation. The rules only
+  trust an entry inside the index bounds, so a missing entry fails safe (HOLD for
+  an input, REJECT for an output), but a wrong entry is not caught here.
+* Signed-transaction checks (§5.4), the summary screen (§6), state updates after
+  an approval (§5.3 marking change used, §5.2 counting the approval) and the
+  mismatch response (§7).
+
+Only P2WPKH (BIP84) and P2TR key-path (BIP86) accounts are supported, as in the
+first release (§4.1). Amounts are satoshis as `Nat`. Every amount the rules add
+is first bounded by `maxMoney`, so a `u64` implementation cannot overflow.
+-/
+namespace Aegis.Checker
+
+abbrev Bytes := List UInt8
+
+/-! ## Scripts -/
+
+inductive ScriptKind where
+  | p2wpkh | p2wsh | p2tr | p2pkh | p2sh | opReturn | other
+  deriving DecidableEq, Repr
+
+/-- Output script templates. Only the five standard payment templates count as
+standard outputs (§5.2: OP_RETURN and other non-standard outputs are REJECT). -/
+def scriptKind (s : Bytes) : ScriptKind :=
+  if s.length = 22 ∧ s.take 2 = [0x00, 0x14] then .p2wpkh
+  else if s.length = 34 ∧ s.take 2 = [0x00, 0x20] then .p2wsh
+  else if s.length = 34 ∧ s.take 2 = [0x51, 0x20] then .p2tr
+  else if s.length = 25 ∧ s.take 3 = [0x76, 0xa9, 0x14] ∧ s.drop 23 = [0x88, 0xac] then .p2pkh
+  else if s.length = 23 ∧ s.take 2 = [0xa9, 0x14] ∧ s.drop 22 = [0x87] then .p2sh
+  else if s.take 1 = [0x6a] then .opReturn
+  else .other
+
+def ScriptKind.standard : ScriptKind → Bool
+  | .p2wpkh | .p2wsh | .p2tr | .p2pkh | .p2sh => true
+  | .opReturn | .other => false
+
+/-- 21 million BTC in satoshis (Bitcoin Core `MAX_MONEY`). -/
+def maxMoney : Nat := 2100000000000000
+
+/-! ## Decoded PSBT -/
+
+structure TxOut where
+  value : Nat
+  script : Bytes
+  deriving DecidableEq, Repr
+
+structure OutPoint where
+  txid : Bytes
+  vout : Nat
+  deriving DecidableEq, Repr
+
+/-- A `NON_WITNESS_UTXO`: the decoder's hash of the supplied transaction and its
+outputs. -/
+structure PrevTx where
+  txid : Bytes
+  outputs : List TxOut
+  deriving DecidableEq, Repr
+
+inductive Chain where
+  | external | internal
+  deriving DecidableEq, Repr
+
+/-- Key, master fingerprint and full path, as in a PSBT derivation entry.
+For P2TR the key is the x-only internal key. -/
+structure KeyOrigin where
+  key : Bytes
+  fingerprint : Bytes
+  path : List Nat
+  deriving DecidableEq, Repr
+
+/-- One `BIP32_DERIVATION` (`tap = false`) or `TAP_BIP32_DERIVATION`
+(`tap = true`) entry. -/
+structure Derivation where
+  origin : KeyOrigin
+  tap : Bool
+  leafHashes : List Bytes
+  deriving DecidableEq, Repr
+
+/-- BIP 174 / BIP 370 key types. `other` carries the key type byte. -/
+inductive GlobalKey where
+  | unsignedTx | xpub | txVersion | fallbackLocktime | inputCount | outputCount
+  | txModifiable (flags : Nat) | version | proprietary | other (type : Nat)
+  deriving DecidableEq, Repr
+
+inductive InputKey where
+  | nonWitnessUtxo | witnessUtxo | partialSig | sighashType | redeemScript
+  | witnessScript | bip32Derivation | finalScriptSig | finalScriptWitness
+  | previousTxid | outputIndex | sequence | requiredTimeLocktime
+  | requiredHeightLocktime | tapKeySig | tapScriptSig | tapLeafScript
+  | tapBip32Derivation | tapInternalKey | tapMerkleRoot | proprietary
+  | other (type : Nat)
+  deriving DecidableEq, Repr
+
+inductive OutputKey where
+  | redeemScript | witnessScript | bip32Derivation | amount | script
+  | tapInternalKey | tapTree | tapBip32Derivation | proprietary | other (type : Nat)
+  deriving DecidableEq, Repr
+
+/-- One PSBT input. `keys` lists every key the decoder found in the input map;
+the other fields are the decoded values of the allowlisted keys. -/
+structure Input where
+  prevout : OutPoint
+  sequence : Nat
+  keys : List InputKey
+  nonWitnessUtxo : Option PrevTx
+  witnessUtxo : Option TxOut
+  sighash : Option Nat
+  derivations : List Derivation
+  tapInternalKey : Option Bytes
+  deriving DecidableEq, Repr
+
+structure Output where
+  txout : TxOut
+  keys : List OutputKey
+  derivations : List Derivation
+  tapInternalKey : Option Bytes
+  deriving DecidableEq, Repr
+
+/-- A decoded PSBT (version 0 or 2), with the unsigned transaction it describes.
+`txid` is the decoder's hash of the unsigned transaction. -/
+structure Psbt where
+  psbtVersion : Nat
+  globalKeys : List GlobalKey
+  txid : Bytes
+  txVersion : Nat
+  locktime : Nat
+  inputs : List Input
+  outputs : List Output
+  deriving DecidableEq, Repr
+
+/-! ## Owner context -/
+
+/-- One address the phone derived itself from the enrolled account (§4.1). -/
+structure DerivedKey where
+  chain : Chain
+  index : Nat
+  script : Bytes
+  origin : KeyOrigin
+  deriving DecidableEq, Repr
+
+structure Account where
+  kind : ScriptKind
+  fingerprint : Bytes
+  keys : List DerivedKey
+  /-- Highest index seen used on each chain (`none` stands for −1). -/
+  highestUsed : Chain → Option Nat
+  /-- Receive gap limit (external) and change window (internal), §5.3. -/
+  window : Chain → Nat
+
+structure Payee where
+  name : String
+  scripts : List Bytes
+  /-- Unix time the cooling-off period started (§4.2). -/
+  enrolledAt : Nat
+  /-- Cooling-off length in seconds; zero when waived. -/
+  coolingOff : Nat
+  /-- Per-payee cap on the total paid to this payee in one transaction. -/
+  cap : Option Nat
+
+/-- An earlier approval, counted in the rolling caps (§5.2). -/
+structure Approval where
+  txid : Bytes
+  time : Nat
+  debit : Nat
+  /-- One of its inputs is confirmed spent by a different transaction. -/
+  voided : Bool
+
+structure Rules where
+  feeRateCap : Nat
+  feeCap : Nat
+  paymentCap : Nat
+  dayCap : Nat
+  monthCap : Nat
+  allowRbf : Bool
+
+structure ChainState where
+  tip : Nat
+  syncedAt : Nat
+  /-- Funding outputs from the phone's own chain source (§5.5). -/
+  utxos : List (OutPoint × TxOut)
+  /-- Scripts in chain history or in the phone's earlier approvals. -/
+  used : List Bytes
+
+structure Context where
+  now : Nat
+  account : Account
+  payees : List Payee
+  rules : Rules
+  history : List Approval
+  chain : ChainState
+
+/-! ## Findings and decision -/
+
+inductive Decision where
+  | matched | hold | reject
+  deriving DecidableEq, Repr
+
+inductive Finding where
+  -- Unsupported input or configuration (HOLD)
+  | unsupportedAccount
+  | unsupportedPsbtVersion
+  | windowTooLarge
+  | staleChainData
+  | staleTip
+  -- Structure (REJECT)
+  | noInputs
+  | noOutputs
+  | duplicateInput (o : OutPoint)
+  -- PSBT key allowlist (HOLD)
+  | globalKeyNotAllowed (k : GlobalKey)
+  | inputKeyNotAllowed (o : OutPoint) (k : InputKey)
+  | outputKeyNotAllowed (s : Bytes) (k : OutputKey)
+  -- Funding evidence
+  | prevTxMismatch (o : OutPoint)
+  | prevIndexMissing (o : OutPoint)
+  | fundingConflict (o : OutPoint)
+  | fundingMissing (o : OutPoint)
+  | inputNotOwned (o : OutPoint)
+  -- Signer metadata (REJECT)
+  | sighashNotAllowed (o : OutPoint)
+  | inputDerivationMismatch (o : OutPoint)
+  | outputDerivationMismatch (s : Bytes)
+  | outputClaimsOwner (s : Bytes)
+  -- Outputs
+  | nonStandardOutput (s : Bytes)
+  | unknownOutput (s : Bytes)
+  | selfInPayment (s : Bytes)
+  | splitChange
+  | payeeCoolingOff (name : String)
+  -- Amounts (REJECT)
+  | amountOutOfRange
+  | outputsExceedInputs
+  | feeOverCap (fee cap : Nat)
+  | payeeCapExceeded (name : String)
+  | paymentCapExceeded (debit : Nat)
+  | dayCapExceeded (total : Nat)
+  | monthCapExceeded (total : Nat)
+  -- Timelocks and replacement
+  | versionNotTwo
+  | locktimeNotAllowed
+  | relativeTimelock (o : OutPoint)
+  | rbfNotAllowed
+  deriving DecidableEq, Repr
+
+def Finding.severity : Finding → Decision
+  | .unsupportedAccount | .unsupportedPsbtVersion | .windowTooLarge
+  | .staleChainData | .staleTip
+  | .globalKeyNotAllowed _ | .inputKeyNotAllowed _ _ | .outputKeyNotAllowed _ _
+  | .fundingMissing _ | .inputNotOwned _
+  | .splitChange | .payeeCoolingOff _
+  | .versionNotTwo | .locktimeNotAllowed | .rbfNotAllowed => .hold
+  | _ => .reject
+
+/-- §5.6: a definite violation takes precedence over missing evidence, and
+MATCH needs every check to pass. -/
+def verdict (fs : List Finding) : Decision :=
+  if fs.any (fun f => f.severity == .reject) then .reject
+  else if fs.isEmpty then .matched
+  else .hold
+
+/-- `[]` when `ok`, otherwise the one finding. -/
+def need (ok : Bool) (f : Finding) : List Finding := if ok then [] else [f]
+
+/-! ## Address windows (§5.3) -/
+
+def sumValues (l : List TxOut) : Nat := (l.map TxOut.value).sum
+
+/-- Indices `0 .. H + window` on a chain: `H + 1 + window` of them, or `window`
+when nothing on the chain is used yet. -/
+def bound (a : Account) (c : Chain) : Nat :=
+  (match a.highestUsed c with
+   | none => 0
+   | some h => h + 1) + a.window c
+
+/-- The phone's own derivation of `s` within the derivation bounds, if any. -/
+def locate (a : Account) (s : Bytes) : Option DerivedKey :=
+  a.keys.find? (fun k => k.script == s && decide (k.index < bound a k.chain))
+
+/-! ## Funding evidence (§5.1#2) -/
+
+def nwuOut (i : Input) : Option TxOut :=
+  match i.nonWitnessUtxo with
+  | some p => if p.txid = i.prevout.txid then p.outputs[i.prevout.vout]? else none
+  | none => none
+
+def chainOut (ctx : Context) (i : Input) : Option TxOut :=
+  ctx.chain.utxos.lookup i.prevout
+
+/-- Funding the computer cannot forge: a hash-checked `NON_WITNESS_UTXO` output,
+or the phone's own chain source. -/
+def trusted (ctx : Context) (i : Input) : Option TxOut :=
+  (nwuOut i).orElse (fun _ => chainOut ctx i)
+
+/-- Funding as any evidence claims it, used only to decide whether every input
+is Taproot. -/
+def claimed (ctx : Context) (i : Input) : Option TxOut :=
+  (trusted ctx i).orElse (fun _ => i.witnessUtxo)
+
+def allTaproot (ctx : Context) (p : Psbt) : Bool :=
+  p.inputs.all (fun i => match claimed ctx i with
+    | some t => scriptKind t.script == .p2tr
+    | none => false)
+
+/-- §5.1#2: `WITNESS_UTXO` alone is enough only when every input is Taproot. -/
+def funding (ctx : Context) (p : Psbt) (i : Input) : Option TxOut :=
+  if allTaproot ctx p then claimed ctx i else trusted ctx i
+
+def fundingFindings (ctx : Context) (i : Input) : List Finding :=
+  (match i.nonWitnessUtxo with
+   | some prev =>
+       if prev.txid = i.prevout.txid then
+         need (decide (i.prevout.vout < prev.outputs.length)) (.prevIndexMissing i.prevout)
+       else [.prevTxMismatch i.prevout]
+   | none => []) ++
+  (match i.witnessUtxo, trusted ctx i with
+   | some w, some t => need (w == t) (.fundingConflict i.prevout)
+   | _, _ => []) ++
+  (match nwuOut i, chainOut ctx i with
+   | some a, some b => need (a == b) (.fundingConflict i.prevout)
+   | _, _ => [])
+
+/-- Every input's funding, once all of them are established. -/
+def fundingAll (ctx : Context) (p : Psbt) : Option (List TxOut) :=
+  if p.inputs.all (fun i => (funding ctx p i).isSome) then
+    some (p.inputs.filterMap (funding ctx p))
+  else none
+
+def spentScripts (ctx : Context) (p : Psbt) : List Bytes :=
+  p.inputs.filterMap (fun i => (claimed ctx i).map TxOut.script)
+
+/-! ## Inputs -/
+
+def derivationMatches (a : Account) (k : DerivedKey) (d : Derivation) : Bool :=
+  d.origin == k.origin && d.tap == (a.kind == .p2tr) && d.leafHashes.isEmpty
+
+def internalKeyMatches (k : DerivedKey) : Option Bytes → Bool
+  | none => true
+  | some x => x == k.origin.key
+
+def inputKeyAllowed (a : Account) (v : Nat) : InputKey → Bool
+  | .nonWitnessUtxo | .witnessUtxo | .sighashType => true
+  | .bip32Derivation => a.kind == .p2wpkh
+  | .tapBip32Derivation | .tapInternalKey => a.kind == .p2tr
+  | .previousTxid | .outputIndex | .sequence => v == 2
+  | _ => false
+
+/-- §5.1#5: an absent type is `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for P2TR). -/
+def sighashAllowed (a : Account) : Option Nat → Bool
+  | none => true
+  | some 1 => true
+  | some 0 => a.kind == .p2tr
+  | some _ => false
+
+/-- BIP 68: disable flag (bit 31) clear and a non-zero lock value. -/
+def relativeLock (seq : Nat) : Bool :=
+  decide (seq < 0x80000000) && decide (seq % 0x10000 ≠ 0)
+
+def inputFindings (ctx : Context) (p : Psbt) (i : Input) : List Finding :=
+  let a := ctx.account
+  fundingFindings ctx i ++
+  need ((funding ctx p i).isSome) (.fundingMissing i.prevout) ++
+  (match funding ctx p i with
+   | none => []
+   | some t =>
+     match locate a t.script with
+     | none => [.inputNotOwned i.prevout]
+     | some k =>
+       need (i.derivations.all (derivationMatches a k) && internalKeyMatches k i.tapInternalKey)
+         (.inputDerivationMismatch i.prevout)) ++
+  (i.keys.filter (fun k => !inputKeyAllowed a p.psbtVersion k)).map (.inputKeyNotAllowed i.prevout) ++
+  need (sighashAllowed a i.sighash) (.sighashNotAllowed i.prevout) ++
+  need (!relativeLock i.sequence) (.relativeTimelock i.prevout)
+
+/-! ## Outputs (§5.1#4, §5.1#6) -/
+
+inductive OutputClass where
+  | payee (p : Payee)
+  | change (k : DerivedKey)
+  | self (k : DerivedKey)
+  | unknown
+
+def payeeOf (ctx : Context) (s : Bytes) : Option Payee :=
+  ctx.payees.find? (fun e => e.scripts.contains s)
+
+/-- Unused: absent from chain history, the phone's earlier approvals and the
+scripts this transaction spends. -/
+def fresh (ctx : Context) (p : Psbt) (s : Bytes) : Bool :=
+  !ctx.chain.used.contains s && !(spentScripts ctx p).contains s
+
+def classify (ctx : Context) (p : Psbt) (o : Output) : OutputClass :=
+  match payeeOf ctx o.txout.script with
+  | some e => .payee e
+  | none =>
+    match locate ctx.account o.txout.script with
+    | some k =>
+      if fresh ctx p o.txout.script then
+        match k.chain with
+        | .internal => .change k
+        | .external => .self k
+      else .unknown
+    | none => .unknown
+
+def isPayee (ctx : Context) (p : Psbt) (o : Output) : Bool :=
+  match classify ctx p o with | .payee _ => true | _ => false
+
+def isChange (ctx : Context) (p : Psbt) (o : Output) : Bool :=
+  match classify ctx p o with | .change _ => true | _ => false
+
+def isSelf (ctx : Context) (p : Psbt) (o : Output) : Bool :=
+  match classify ctx p o with | .self _ => true | _ => false
+
+def hasPayee (ctx : Context) (p : Psbt) : Bool := p.outputs.any (isPayee ctx p)
+
+def outputKeyAllowed (a : Account) (v : Nat) (ownerOutput : Bool) : OutputKey → Bool
+  | .bip32Derivation => ownerOutput && a.kind == .p2wpkh
+  | .tapBip32Derivation | .tapInternalKey => ownerOutput && a.kind == .p2tr
+  | .amount | .script => v == 2
+  | _ => false
+
+def ownerMetadata (ctx : Context) (o : Output) (k : DerivedKey) : List Finding :=
+  need (o.derivations.all (derivationMatches ctx.account k) &&
+        internalKeyMatches k o.tapInternalKey)
+    (.outputDerivationMismatch o.txout.script)
+
+def outputFindings (ctx : Context) (p : Psbt) (o : Output) : List Finding :=
+  let s := o.txout.script
+  let a := ctx.account
+  let owner := isChange ctx p o || isSelf ctx p o
+  need (scriptKind s).standard (.nonStandardOutput s) ++
+  (match classify ctx p o with
+   | .payee e =>
+       need (decide (ctx.now ≥ e.enrolledAt + e.coolingOff)) (.payeeCoolingOff e.name) ++
+       need (!o.derivations.any (fun d => d.origin.fingerprint == a.fingerprint))
+         (.outputClaimsOwner s)
+   | .change k => ownerMetadata ctx o k
+   | .self k =>
+       need (!hasPayee ctx p) (.selfInPayment s) ++ ownerMetadata ctx o k
+   | .unknown =>
+       [.unknownOutput s] ++
+       need (!o.derivations.any (fun d => d.origin.fingerprint == a.fingerprint))
+         (.outputClaimsOwner s)) ++
+  (o.keys.filter (fun k => !outputKeyAllowed a p.psbtVersion owner k)).map
+    (.outputKeyNotAllowed s)
+
+/-! ## Fee and caps (§5.2) -/
+
+def compactSize (n : Nat) : Nat :=
+  if n < 253 then 1 else if n ≤ 0xffff then 3 else if n ≤ 0xffffffff then 5 else 9
+
+/-- Nominal key-path witness bytes per input: count, then a 71-byte ECDSA
+signature with sighash byte and a 33-byte key (BIP84), or one 64-byte Schnorr
+signature (BIP86). -/
+def nominalWitness (k : ScriptKind) : Nat :=
+  if k = .p2tr then 1 + 1 + 64 else 1 + 1 + 71 + 1 + 33
+
+/-- Size of the unsigned transaction without witness: every scriptSig is empty. -/
+def baseSize (p : Psbt) : Nat :=
+  4 + compactSize p.inputs.length + 41 * p.inputs.length +
+  compactSize p.outputs.length +
+  (p.outputs.map (fun o => 8 + compactSize o.txout.script.length + o.txout.script.length)).sum +
+  4
+
+/-- `ceil(weight / 4)` under BIP 141, with the marker and flag bytes. -/
+def nominalVsize (k : ScriptKind) (p : Psbt) : Nat :=
+  (4 * baseSize p + 2 + p.inputs.length * nominalWitness k + 3) / 4
+
+def feeLimit (ctx : Context) (p : Psbt) : Nat :=
+  min (ctx.rules.feeRateCap * nominalVsize ctx.account.kind p) ctx.rules.feeCap
+
+def windowTotal (ctx : Context) (p : Psbt) (len : Nat) : Nat :=
+  ((ctx.history.filter (fun h =>
+      !h.voided && h.txid != p.txid && decide (ctx.now < h.time + len))).map
+    Approval.debit).sum
+
+def day : Nat := 86400
+
+def paidTo (p : Psbt) (e : Payee) : Nat :=
+  sumValues ((p.outputs.filter (fun o => e.scripts.contains o.txout.script)).map Output.txout)
+
+def ownerReturn (ctx : Context) (p : Psbt) : Nat :=
+  sumValues ((p.outputs.filter (fun o => isChange ctx p o || isSelf ctx p o)).map Output.txout)
+
+def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :=
+  let inSum := sumValues fs
+  let outSum := sumValues (p.outputs.map Output.txout)
+  if fs.all (fun t => decide (t.value ≤ maxMoney)) &&
+     p.outputs.all (fun o => decide (o.txout.value ≤ maxMoney)) &&
+     decide (inSum ≤ maxMoney) && decide (outSum ≤ maxMoney) then
+    if outSum ≤ inSum then
+      let fee := inSum - outSum
+      let debit := inSum - ownerReturn ctx p
+      let day24 := windowTotal ctx p day + debit
+      let day30 := windowTotal ctx p (30 * day) + debit
+      need (decide (fee ≤ feeLimit ctx p)) (.feeOverCap fee (feeLimit ctx p)) ++
+      need (decide (debit ≤ ctx.rules.paymentCap)) (.paymentCapExceeded debit) ++
+      need (decide (day24 ≤ ctx.rules.dayCap)) (.dayCapExceeded day24) ++
+      need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30) ++
+      (ctx.payees.filter (fun e => match e.cap with
+          | some c => decide (c < paidTo p e)
+          | none => false)).map (fun e => .payeeCapExceeded e.name)
+    else [.outputsExceedInputs]
+  else [.amountOutOfRange]
+
+/-! ## Transaction-level rules -/
+
+def locktimeAllowed (ctx : Context) (lt : Nat) : Bool :=
+  lt == 0 ||
+  (decide (lt < 500000000) && decide (ctx.chain.tip - 100 ≤ lt) && decide (lt ≤ ctx.chain.tip + 1))
+
+def signalsRbf (p : Psbt) : Bool := p.inputs.any (fun i => decide (i.sequence < 0xfffffffe))
+
+def globalKeyAllowed (v : Nat) : GlobalKey → Bool
+  | .unsignedTx => v == 0
+  | .version => true
+  | .txVersion | .fallbackLocktime | .inputCount | .outputCount => v == 2
+  | .txModifiable f => v == 2 && f == 0
+  | _ => false
+
+def txFindings (ctx : Context) (p : Psbt) : List Finding :=
+  let a := ctx.account
+  need (a.kind == .p2wpkh || a.kind == .p2tr) .unsupportedAccount ++
+  need (p.psbtVersion == 0 || p.psbtVersion == 2) .unsupportedPsbtVersion ++
+  need (decide (a.window .external ≤ 1000) && decide (a.window .internal ≤ 1000)) .windowTooLarge ++
+  need (decide (ctx.now ≤ ctx.chain.syncedAt + day)) .staleChainData ++
+  need (p.locktime == 0 || decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
+  need (!p.inputs.isEmpty) .noInputs ++
+  need (!p.outputs.isEmpty) .noOutputs ++
+  (p.globalKeys.filter (fun k => !globalKeyAllowed p.psbtVersion k)).map .globalKeyNotAllowed ++
+  need (p.txVersion == 2) .versionNotTwo ++
+  need (locktimeAllowed ctx p.locktime) .locktimeNotAllowed ++
+  need (ctx.rules.allowRbf || !signalsRbf p) .rbfNotAllowed ++
+  need ((p.outputs.filter (isChange ctx p)).length ≤ 1) .splitChange
+
+def duplicateFindings (p : Psbt) : List Finding :=
+  let ops := p.inputs.map Input.prevout
+  ((ops.zip (List.range ops.length)).filter
+    (fun x => (ops.take x.2).contains x.1)).map (fun x => .duplicateInput x.1)
+
+/-- Every finding, in a fixed order. -/
+def findings (ctx : Context) (p : Psbt) : List Finding :=
+  txFindings ctx p ++
+  duplicateFindings p ++
+  p.inputs.flatMap (inputFindings ctx p) ++
+  p.outputs.flatMap (outputFindings ctx p) ++
+  (match fundingAll ctx p with
+   | some fs => amountFindings ctx p fs
+   | none => [])
+
+/-- **The checker rules.** -/
+def check (ctx : Context) (p : Psbt) : Decision := verdict (findings ctx p)
+
+/-- What the decoder hands over. A parse failure or a structural defect in the
+bytes (§5.1#1) is `malformed`; anything the decoder cannot read is
+`unsupported`. -/
+inductive DecodeResult where
+  | ok (p : Psbt)
+  | malformed
+  | unsupported
+
+def checkDecoded (ctx : Context) : DecodeResult → Decision
+  | .ok p => check ctx p
+  | .malformed => .reject
+  | .unsupported => .hold
+
+/-! ## Statements proved in `RulesProofs.lean` -/
+
+/-- MATCH means no finding at all. -/
+def MatchIffNoFindingsStmt : Prop :=
+  ∀ ctx p, check ctx p = .matched ↔ findings ctx p = []
+
+/-- Any REJECT finding makes the decision REJECT, whatever else is missing. -/
+def RejectDominatesStmt : Prop :=
+  ∀ ctx p f, f ∈ findings ctx p → f.severity = .reject → check ctx p = .reject
+
+/-- On MATCH every output is an enrolled payee, the one fresh change output on
+the internal chain inside the window, or a fresh self output in a transaction
+with no payee. -/
+def MatchOutputsStmt : Prop :=
+  ∀ ctx p, check ctx p = .matched → ∀ o ∈ p.outputs,
+    (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ e.enrolledAt + e.coolingOff ≤ ctx.now) ∨
+    (∃ k ∈ ctx.account.keys, k.script = o.txout.script ∧ k.index < bound ctx.account k.chain ∧
+      o.txout.script ∉ ctx.chain.used ∧ o.txout.script ∉ spentScripts ctx p ∧
+      (k.chain = .internal ∨ ∀ o' ∈ p.outputs, payeeOf ctx o'.txout.script = none))
+
+/-- On MATCH every input is funded by established evidence that pays one of the
+owner's derived scripts, and the fee and debit are within the caps. -/
+def MatchAmountsStmt : Prop :=
+  ∀ ctx p, check ctx p = .matched →
+    ∃ fs, fundingAll ctx p = some fs ∧
+      (∀ t ∈ fs, (locate ctx.account t.script).isSome) ∧
+      sumValues (p.outputs.map Output.txout) ≤ sumValues fs ∧
+      sumValues fs ≤ maxMoney ∧
+      sumValues fs - sumValues (p.outputs.map Output.txout) ≤ ctx.rules.feeCap ∧
+      sumValues fs - sumValues (p.outputs.map Output.txout) ≤
+        ctx.rules.feeRateCap * nominalVsize ctx.account.kind p ∧
+      sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap
+
+/-- On MATCH the device-silent fields follow the rules: version 2, an allowed
+absolute locktime, no BIP 68 relative lock, at most one change output, and
+only `SIGHASH_ALL` (or `SIGHASH_DEFAULT` on P2TR). -/
+def MatchSilentFieldsStmt : Prop :=
+  ∀ ctx p, check ctx p = .matched →
+    p.txVersion = 2 ∧ locktimeAllowed ctx p.locktime = true ∧
+    (∀ i ∈ p.inputs, relativeLock i.sequence = false ∧ sighashAllowed ctx.account i.sighash = true) ∧
+    (p.outputs.filter (isChange ctx p)).length ≤ 1 ∧
+    (ctx.rules.allowRbf = false → signalsRbf p = false)
+
+end Aegis.Checker

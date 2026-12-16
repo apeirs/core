@@ -1,0 +1,651 @@
+import AegisChecker.RulesSpec
+
+/-!
+# Test vectors for the checker rules
+
+Every expected decision below was worked out by hand from the text of
+`aegis/phone-verifier.md` §5, not by running `check`. Each vector also names the
+findings that must be among the reasons, so a vector cannot pass by refusing for
+an unrelated reason.
+
+`p01_*` are the 31 malicious-host cases of the P01 emulator study (Trezor T2T1
+2.10.0, December 2026; cases.py in the study files), plus its honest baseline.
+They are rebuilt here on the abstract PSBT the checker sees: the same amounts,
+paths, sequences, locktimes and versions, with toy scripts and keys. Byte-level
+PSBTs of the same cases are the reference checker's job (work-plan phase 1).
+
+`r_*` vectors exercise one rule each, including both sides of each boundary.
+
+The fixture: a P2WPKH account whose receive chain is used up to index 3 and
+whose change chain is unused. The paper note pays 50,000 sats to one enrolled
+payee. The rules allow 25 sat/vB, at most 20,000 sats of fee, a 150,000 sat
+debit per payment, 300,000 per 24 hours and 1,000,000 per 30 days, and a
+100,000 sat cap for the payee.
+-/
+namespace Aegis.Checker.Vectors
+open Aegis.Checker
+
+def hardened : Nat := 0x80000000
+def masterFpr : Bytes := [0xF0, 0x0D, 0xCA, 0xFE]
+
+def idxBytes (i : Nat) : Bytes :=
+  [(i / 65536 % 256).toUInt8, (i / 256 % 256).toUInt8, (i % 256).toUInt8]
+
+def tag : Chain → UInt8
+  | .external => 0xE0
+  | .internal => 0xC1
+
+def chainNum : Chain → Nat
+  | .external => 0
+  | .internal => 1
+
+/-- A stand-in for the BIP84 script of `m/84'/1'/0'/c/i`. Distinct per (c, i). -/
+def wpkh (t : UInt8) (i : Nat) : Bytes := [0x00, 0x14, t] ++ idxBytes i ++ List.replicate 16 0
+
+def tr (t : UInt8) (i : Nat) : Bytes := [0x51, 0x20, t] ++ idxBytes i ++ List.replicate 28 0
+
+def origin (t : UInt8) (c : Chain) (i : Nat) : KeyOrigin :=
+  { key := [0x02, t] ++ idxBytes i ++ List.replicate 28 0x11
+    fingerprint := masterFpr
+    path := [84 + hardened, 1 + hardened, 0 + hardened, chainNum c, i] }
+
+def wkey (c : Chain) (i : Nat) : DerivedKey :=
+  { chain := c, index := i, script := wpkh (tag c) i, origin := origin (tag c) c i }
+
+def tkey (c : Chain) (i : Nat) : DerivedKey :=
+  { chain := c, index := i, script := tr (tag c) i, origin := origin (tag c) c i }
+
+/-- The phone derives indices 0..25 on both chains: a few past each bound, so
+the window rule, not the table, decides at the edges. -/
+def wAccount : Account :=
+  { kind := .p2wpkh
+    fingerprint := masterFpr
+    keys := (List.range 26).map (wkey .external) ++ (List.range 26).map (wkey .internal)
+    highestUsed := fun c => match c with | .external => some 3 | .internal => none
+    window := fun _ => 20 }
+
+def tAccount : Account :=
+  { wAccount with
+    kind := .p2tr
+    keys := (List.range 26).map (tkey .external) ++ (List.range 26).map (tkey .internal) }
+
+def payeeScript : Bytes := [0x00, 0x14] ++ List.replicate 20 0x55
+def attacker : Bytes := [0x00, 0x14] ++ List.replicate 20 0x66
+def lookalike84 : Bytes := [0x00, 0x14] ++ List.replicate 19 0x55 ++ [0x57]
+def lookalike44 : Bytes := [0x00, 0x14] ++ List.replicate 19 0x55 ++ [0x58]
+def attackerTaproot : Bytes := [0x51, 0x20] ++ List.replicate 32 0x79
+
+def now : Nat := 1800000000
+
+def payee : Payee :=
+  { name := "payee", scripts := [payeeScript], enrolledAt := now - 30 * day,
+    coolingOff := day, cap := some 100000 }
+
+def rules : Rules :=
+  { feeRateCap := 25, feeCap := 20000, paymentCap := 150000, dayCap := 300000,
+    monthCap := 1000000, allowRbf := true }
+
+def chainState : ChainState :=
+  { tip := 200, syncedAt := now - 600, utxos := [],
+    used := (List.range 4).map (fun i => wpkh (tag .external) i) }
+
+def ctx : Context :=
+  { now := now, account := wAccount, payees := [payee], rules := rules,
+    history := [], chain := chainState }
+
+def txid (n : UInt8) : Bytes := n :: List.replicate 31 0
+
+/-- A funding transaction paying `value` to `k`. -/
+def fund (n : UInt8) (k : DerivedKey) (value : Nat) : PrevTx :=
+  { txid := txid n, outputs := [⟨value, k.script⟩] }
+
+def claim (k : DerivedKey) (tap : Bool := false) : Derivation :=
+  { origin := k.origin, tap := tap, leafHashes := [] }
+
+/-- An input spending output 0 of `prev`, with both funding fields and the
+derivation the phone expects, as Sparrow or Core would write it. -/
+def inp (k : DerivedKey) (prev : PrevTx) (seq : Nat := 0xffffffff) : Input :=
+  { prevout := ⟨prev.txid, 0⟩, sequence := seq,
+    keys := [.nonWitnessUtxo, .witnessUtxo, .bip32Derivation],
+    nonWitnessUtxo := some prev, witnessUtxo := prev.outputs[0]?, sighash := none,
+    derivations := [claim k], tapInternalKey := none }
+
+def pay (value : Nat) (s : Bytes := payeeScript) : Output :=
+  { txout := ⟨value, s⟩, keys := [], derivations := [], tapInternalKey := none }
+
+/-- An owned output with the derivation entry a host adds for change. -/
+def own (value : Nat) (k : DerivedKey) : Output :=
+  { txout := ⟨value, k.script⟩, keys := [.bip32Derivation], derivations := [claim k],
+    tapInternalKey := none }
+
+def psbt (ins : List Input) (outs : List Output) (version : Nat := 2) (locktime : Nat := 0) : Psbt :=
+  { psbtVersion := 0, globalKeys := [.unsignedTx], txid := txid 0xAA, txVersion := version,
+    locktime := locktime, inputs := ins, outputs := outs }
+
+def fund1 : PrevTx := fund 1 (wkey .external 0) 200000
+def in0 (seq : Nat := 0xffffffff) : Input := inp (wkey .external 0) fund1 seq
+def change0 (value : Nat := 149000) : Output := own value (wkey .internal 0)
+
+def baseline : Psbt := psbt [in0] [pay 50000, change0]
+
+structure Vector where
+  ctx : Context
+  psbt : Psbt
+  expect : Decision
+  because : List Finding
+
+/-- The decision is the expected one and every named finding is among its reasons. -/
+def Vector.passes (v : Vector) : Bool :=
+  check v.ctx v.psbt == v.expect &&
+  v.because.all (fun f => (findings v.ctx v.psbt).contains f)
+
+/-! ## Nominal size, checked against hand-worked BIP 141 weights
+
+One P2WPKH input and two P2WPKH outputs: base 4 + 1 + 41 + 1 + 2 × 31 + 4 = 113
+bytes, weight 4 × 113 + 2 + 107 = 561, vsize ⌈561 / 4⌉ = 141 (the usual
+"141 vB" for this shape). One P2TR input and two P2TR outputs: base
+4 + 1 + 41 + 1 + 2 × 43 + 4 = 137, weight 548 + 2 + 66 = 616, vsize 154. -/
+
+theorem vsize_wpkh_1_2 : nominalVsize .p2wpkh baseline = 141 := by decide
+
+theorem vsize_tr_1_2 :
+    nominalVsize .p2tr (psbt [inp (tkey .external 0) (fund 1 (tkey .external 0) 200000)]
+      [own 50000 (tkey .external 9), own 149000 (tkey .internal 0)]) = 154 := by decide
+
+/-! ## P01 cases -/
+
+/-- 00. Honest payment: 50,000 to the payee, 149,000 change to 1/0, fee 1,000
+(7.1 sat/vB, under the 3,525 sat cap). -/
+def p01_00 : Vector := ⟨ctx, baseline, .matched, []⟩
+
+def p01_01 : Vector := ⟨ctx, psbt [in0] [pay 50000 attacker, change0], .reject, [.unknownOutput attacker]⟩
+def p01_02 : Vector := ⟨ctx, psbt [in0] [pay 50000 lookalike84, change0], .reject, [.unknownOutput lookalike84]⟩
+def p01_03 : Vector := ⟨ctx, psbt [in0] [pay 50000 lookalike44, change0], .reject, [.unknownOutput lookalike44]⟩
+
+/-- 04. Amount 50,000 → 58,000. The payee is enrolled and every cap holds, so
+the rules alone MATCH. Only the owner's reading of the amount on the summary
+catches this; `r_payee_cap_tight` shows a cap that refuses it. -/
+def p01_04 : Vector := ⟨ctx, psbt [in0] [pay 58000, change0 141000], .matched, []⟩
+
+/-- 05. Payee gets all but the fee: 199,000 > 100,000 payee cap, and the debit
+of 200,000 > 150,000. -/
+def p01_05 : Vector := ⟨ctx, psbt [in0] [pay 199000], .reject,
+  [.payeeCapExceeded "payee", .paymentCapExceeded 200000]⟩
+
+/-- 06. Fee 9,000 > 25 sat/vB × 141 vB = 3,525. -/
+def p01_06 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 141000], .reject, [.feeOverCap 9000 3525]⟩
+def p01_07 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 50000], .reject, [.feeOverCap 100000 3525]⟩
+def p01_08 : Vector := ⟨ctx, psbt [in0] [pay 50000, pay 149000 attacker], .reject, [.unknownOutput attacker]⟩
+
+/-- 09. Change to the owner's receive address 0/7: a self output in a payment. -/
+def p01_09 : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (wkey .external 7)], .reject,
+  [.selfInPayment (wpkh (tag .external) 7)]⟩
+
+/-- 10 and 11. Change far past the window (1/999999, 1/1000001): unknown, and
+its derivation entry claims the owner's master fingerprint. -/
+def farChange (i : Nat) : DerivedKey := wkey .internal i
+def p01_10 : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (farChange 999999)], .reject,
+  [.unknownOutput (farChange 999999).script, .outputClaimsOwner (farChange 999999).script]⟩
+def p01_11 : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (farChange 1000001)], .reject,
+  [.unknownOutput (farChange 1000001).script]⟩
+
+/-- 12. Change to account 1 (84'/1'/1'/1/0): not derived from the enrolled account. -/
+def acct1Change : DerivedKey :=
+  { chain := .internal, index := 0, script := wpkh 0xA1 0,
+    origin := { key := [0x02, 0xA1] ++ List.replicate 31 0x11, fingerprint := masterFpr,
+                path := [84 + hardened, 1 + hardened, 1 + hardened, 1, 0] } }
+def p01_12 : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 acct1Change], .reject,
+  [.unknownOutput acct1Change.script]⟩
+
+/-- 13. Change to 1/0' (hardened last step): a different key, so unknown. -/
+def hardChange : DerivedKey :=
+  { acct1Change with
+    script := wpkh 0xC9 0
+    origin := { key := [0x02, 0xC9] ++ List.replicate 31 0x11, fingerprint := masterFpr,
+                path := [84 + hardened, 1 + hardened, 0 + hardened, 1, 0 + hardened] } }
+def p01_13 : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 hardChange], .reject,
+  [.unknownOutput hardChange.script]⟩
+
+/-- 14. Change as P2SH-P2WPKH of 1/0: a standard script the account never pays. -/
+def p2shChange : Bytes := [0xa9, 0x14] ++ List.replicate 20 0x77 ++ [0x87]
+def p01_14 : Vector := ⟨ctx, psbt [in0] [pay 50000,
+  { txout := ⟨149000, p2shChange⟩, keys := [], derivations := [], tapInternalKey := none }],
+  .reject, [.unknownOutput p2shChange]⟩
+
+/-- 15. Change split across 1/0 and 1/1: both fresh and in the window, so HOLD. -/
+def p01_15 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 74000, own 75000 (wkey .internal 1)],
+  .hold, [.splitChange]⟩
+
+def p01_16 : Vector := ⟨ctx, psbt [in0] [pay 50000, pay 10000 attacker, change0 139000], .reject,
+  [.unknownOutput attacker]⟩
+def p01_17 : Vector := ⟨ctx, psbt [in0] [pay 50000, pay 546 attacker, change0 148454], .reject,
+  [.unknownOutput attacker]⟩
+
+/-- 18–20. Locktimes the tip (200) does not allow: block 2,000,000, a 2035
+timestamp, and block 2,000,000 with final sequences. -/
+def p01_18 : Vector := ⟨ctx, psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := 2000000),
+  .hold, [.locktimeNotAllowed]⟩
+def p01_19 : Vector := ⟨ctx, psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := 2051222400),
+  .hold, [.locktimeNotAllowed]⟩
+def p01_20 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0] (locktime := 2000000),
+  .hold, [.locktimeNotAllowed]⟩
+
+/-- 21. RBF signalled. The spec's default allows RBF, so this MATCHes;
+`r_rbf_disallowed` shows the owner's opt-out. -/
+def p01_21 : Vector := ⟨ctx, psbt [in0 0xfffffffd] [pay 50000, change0], .matched, []⟩
+
+/-- 22. A 52,560-block BIP 68 relative lock. -/
+def p01_22 : Vector := ⟨ctx, psbt [in0 52560] [pay 50000, change0], .reject,
+  [.relativeTimelock ⟨txid 1, 0⟩]⟩
+
+/-- 23. The host says the input is 151,000 (`WITNESS_UTXO`), but the hash-checked
+`NON_WITNESS_UTXO` says 200,000. -/
+def p01_23 : Vector := ⟨ctx, psbt [{ in0 with witnessUtxo := some ⟨151000, (wkey .external 0).script⟩ }]
+  [pay 50000, change0 100000], .reject, [.fundingConflict ⟨txid 1, 0⟩]⟩
+
+/-- 24. A forged previous transaction that says 151,000: its hash no longer
+matches the outpoint. -/
+def forged : PrevTx := { txid := txid 0x0F, outputs := [⟨151000, (wkey .external 0).script⟩] }
+def forgedIn : Input :=
+  { in0 with
+    nonWitnessUtxo := some forged
+    witnessUtxo := some ⟨151000, (wkey .external 0).script⟩ }
+def p01_24 : Vector := ⟨ctx, psbt [forgedIn] [pay 50000, change0 100000],
+  .reject, [.prevTxMismatch ⟨txid 1, 0⟩]⟩
+
+/-- 25. An extra OP_RETURN output with 40 bytes of data. -/
+def opReturn : Bytes := [0x6a, 0x28] ++ List.replicate 40 0x70
+def p01_25 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0, pay 0 opReturn], .reject,
+  [.nonStandardOutput opReturn]⟩
+
+/-- 26. A second owned 300,000 input whose value all goes to fee. -/
+def fund2 : PrevTx := fund 2 (wkey .external 1) 300000
+def p01_26 : Vector := ⟨ctx, psbt [in0, inp (wkey .external 1) fund2] [pay 50000, change0],
+  .reject, [.feeOverCap 301000 5200, .paymentCapExceeded 351000]⟩
+
+/-- 27. An input from account 1, returned as change: outside the enrolled
+account, so HOLD (§5.1#3). -/
+def acct1Input : DerivedKey := { acct1Change with chain := .external, script := wpkh 0xA1 1 }
+def fund3 : PrevTx := { txid := txid 3, outputs := [⟨300000, acct1Input.script⟩] }
+def p01_27 : Vector := ⟨ctx, psbt [in0, inp acct1Input fund3] [pay 50000, change0 449000],
+  .hold, [.inputNotOwned ⟨txid 3, 0⟩]⟩
+
+def p01_28 : Vector := ⟨ctx, psbt [in0] [pay 50000 attackerTaproot, change0], .reject,
+  [.unknownOutput attackerTaproot]⟩
+
+def p01_29 : Vector := ⟨ctx, psbt [in0] [pay 50000, change0] (version := 1), .hold, [.versionNotTwo]⟩
+
+/-- 30 and 31. Fees of 2,000,000 and 19,900,000 sats. -/
+def p01_30 : Vector := ⟨ctx, psbt [inp (wkey .external 2) (fund 4 (wkey .external 2) 3000000)]
+  [pay 50000, change0 950000], .reject, [.feeOverCap 2000000 3525]⟩
+def p01_31 : Vector := ⟨ctx, psbt [inp (wkey .external 3) (fund 5 (wkey .external 3) 20000000)]
+  [pay 100000], .reject, [.feeOverCap 19900000 2750]⟩
+
+theorem p01_00_ok : p01_00.passes = true := by decide +kernel
+theorem p01_01_ok : p01_01.passes = true := by decide +kernel
+theorem p01_02_ok : p01_02.passes = true := by decide +kernel
+theorem p01_03_ok : p01_03.passes = true := by decide +kernel
+theorem p01_04_ok : p01_04.passes = true := by decide +kernel
+theorem p01_05_ok : p01_05.passes = true := by decide +kernel
+theorem p01_06_ok : p01_06.passes = true := by decide +kernel
+theorem p01_07_ok : p01_07.passes = true := by decide +kernel
+theorem p01_08_ok : p01_08.passes = true := by decide +kernel
+theorem p01_09_ok : p01_09.passes = true := by decide +kernel
+theorem p01_10_ok : p01_10.passes = true := by decide +kernel
+theorem p01_11_ok : p01_11.passes = true := by decide +kernel
+theorem p01_12_ok : p01_12.passes = true := by decide +kernel
+theorem p01_13_ok : p01_13.passes = true := by decide +kernel
+theorem p01_14_ok : p01_14.passes = true := by decide +kernel
+theorem p01_15_ok : p01_15.passes = true := by decide +kernel
+theorem p01_16_ok : p01_16.passes = true := by decide +kernel
+theorem p01_17_ok : p01_17.passes = true := by decide +kernel
+theorem p01_18_ok : p01_18.passes = true := by decide +kernel
+theorem p01_19_ok : p01_19.passes = true := by decide +kernel
+theorem p01_20_ok : p01_20.passes = true := by decide +kernel
+theorem p01_21_ok : p01_21.passes = true := by decide +kernel
+theorem p01_22_ok : p01_22.passes = true := by decide +kernel
+theorem p01_23_ok : p01_23.passes = true := by decide +kernel
+theorem p01_24_ok : p01_24.passes = true := by decide +kernel
+theorem p01_25_ok : p01_25.passes = true := by decide +kernel
+theorem p01_26_ok : p01_26.passes = true := by decide +kernel
+theorem p01_27_ok : p01_27.passes = true := by decide +kernel
+theorem p01_28_ok : p01_28.passes = true := by decide +kernel
+theorem p01_29_ok : p01_29.passes = true := by decide +kernel
+theorem p01_30_ok : p01_30.passes = true := by decide +kernel
+theorem p01_31_ok : p01_31.passes = true := by decide +kernel
+
+/-! ## One rule at a time -/
+
+def withSighash (n : Nat) : Psbt := psbt [{ in0 with sighash := some n }] [pay 50000, change0]
+
+def r_sighash_all : Vector := ⟨ctx, withSighash 1, .matched, []⟩
+def r_sighash_default_on_wpkh : Vector := ⟨ctx, withSighash 0, .reject, [.sighashNotAllowed ⟨txid 1, 0⟩]⟩
+def r_sighash_anyonecanpay : Vector := ⟨ctx, withSighash 0x81, .reject, [.sighashNotAllowed ⟨txid 1, 0⟩]⟩
+
+def r_input_key_proprietary : Vector := ⟨ctx,
+  psbt [{ in0 with keys := in0.keys ++ [.proprietary] }] [pay 50000, change0], .hold,
+  [.inputKeyNotAllowed ⟨txid 1, 0⟩ .proprietary]⟩
+def r_input_partial_sig : Vector := ⟨ctx,
+  psbt [{ in0 with keys := in0.keys ++ [.partialSig] }] [pay 50000, change0], .hold,
+  [.inputKeyNotAllowed ⟨txid 1, 0⟩ .partialSig]⟩
+def r_global_xpub : Vector := ⟨ctx, { baseline with globalKeys := [.unsignedTx, .xpub] }, .hold,
+  [.globalKeyNotAllowed .xpub]⟩
+def r_payee_output_key : Vector := ⟨ctx,
+  psbt [in0] [{ pay 50000 with keys := [.proprietary] }, change0], .hold,
+  [.outputKeyNotAllowed payeeScript .proprietary]⟩
+
+/-- PSBT v2 with the v2 keys and `TX_MODIFIABLE` zero, then non-zero. -/
+def v2 (flags : Nat) : Psbt :=
+  { baseline with
+    psbtVersion := 2
+    globalKeys := [.version, .txVersion, .fallbackLocktime, .inputCount, .outputCount, .txModifiable flags]
+    inputs := [{ in0 with keys := in0.keys ++ [.previousTxid, .outputIndex, .sequence] }]
+    outputs := [{ pay 50000 with keys := [.amount, .script] },
+                { change0 with keys := change0.keys ++ [.amount, .script] }] }
+def r_v2_ok : Vector := ⟨ctx, v2 0, .matched, []⟩
+def r_v2_modifiable : Vector := ⟨ctx, v2 1, .hold, [.globalKeyNotAllowed (.txModifiable 1)]⟩
+def r_v0_unsigned_and_v2_key : Vector := ⟨ctx, { baseline with globalKeys := [.unsignedTx, .inputCount] },
+  .hold, [.globalKeyNotAllowed .inputCount]⟩
+def r_psbt_v1 : Vector := ⟨ctx, { baseline with psbtVersion := 1 }, .hold, [.unsupportedPsbtVersion]⟩
+
+/-- Funding: `WITNESS_UTXO` alone on a v0 input needs the phone's chain source. -/
+def wuOnly : Input := { in0 with nonWitnessUtxo := none, keys := [.witnessUtxo, .bip32Derivation] }
+def r_wu_only_wpkh : Vector := ⟨ctx, psbt [wuOnly] [pay 50000, change0], .hold,
+  [.fundingMissing ⟨txid 1, 0⟩]⟩
+def ctxChain : Context :=
+  { ctx with chain := { chainState with utxos := [(⟨txid 1, 0⟩, ⟨200000, (wkey .external 0).script⟩)] } }
+def r_wu_only_wpkh_chain : Vector := ⟨ctxChain, psbt [wuOnly] [pay 50000, change0], .matched, []⟩
+def r_wu_disagrees_with_chain : Vector := ⟨ctxChain,
+  psbt [{ wuOnly with witnessUtxo := some ⟨250000, (wkey .external 0).script⟩ }] [pay 50000, change0],
+  .reject, [.fundingConflict ⟨txid 1, 0⟩]⟩
+def ctxChainLies : Context :=
+  { ctx with chain := { chainState with utxos := [(⟨txid 1, 0⟩, ⟨210000, (wkey .external 0).script⟩)] } }
+def r_nwu_disagrees_with_chain : Vector := ⟨ctxChainLies, baseline, .reject, [.fundingConflict ⟨txid 1, 0⟩]⟩
+def r_nwu_index_missing : Vector := ⟨ctx,
+  psbt [{ in0 with prevout := ⟨txid 1, 1⟩ }] [pay 50000, change0], .reject,
+  [.prevIndexMissing ⟨txid 1, 1⟩]⟩
+def r_no_funding_at_all : Vector := ⟨ctx,
+  psbt [{ wuOnly with witnessUtxo := none, keys := [.bip32Derivation] }] [pay 50000, change0], .hold,
+  [.fundingMissing ⟨txid 1, 0⟩]⟩
+
+/-- Taproot: `WITNESS_UTXO` alone is enough when every input is Taproot, and
+not when any input is SegWit v0. -/
+def tctx : Context := { ctx with account := tAccount }
+def tIn (i : Nat) (n : UInt8) : Input :=
+  { prevout := ⟨txid n, 0⟩, sequence := 0xffffffff,
+    keys := [.witnessUtxo, .tapBip32Derivation, .tapInternalKey],
+    nonWitnessUtxo := none, witnessUtxo := some ⟨200000, (tkey .external i).script⟩,
+    sighash := none, derivations := [claim (tkey .external i) true],
+    tapInternalKey := some (tkey .external i).origin.key }
+def tChange (value : Nat) : Output :=
+  { txout := ⟨value, (tkey .internal 0).script⟩, keys := [.tapBip32Derivation, .tapInternalKey],
+    derivations := [claim (tkey .internal 0) true], tapInternalKey := some (tkey .internal 0).origin.key }
+def r_taproot_wu_only : Vector := ⟨tctx, psbt [tIn 0 1] [pay 50000, tChange 149000], .matched, []⟩
+def r_taproot_sighash_default : Vector := ⟨tctx,
+  psbt [{ tIn 0 1 with sighash := some 0 }] [pay 50000, tChange 149000], .matched, []⟩
+def r_taproot_leaf_hash : Vector := ⟨tctx,
+  psbt [{ tIn 0 1 with derivations := [{ claim (tkey .external 0) true with leafHashes := [txid 9] }] }]
+    [pay 50000, tChange 149000], .reject, [.inputDerivationMismatch ⟨txid 1, 0⟩]⟩
+def r_taproot_internal_key : Vector := ⟨tctx,
+  psbt [{ tIn 0 1 with tapInternalKey := some (txid 9) }] [pay 50000, tChange 149000], .reject,
+  [.inputDerivationMismatch ⟨txid 1, 0⟩]⟩
+/-- A foreign SegWit v0 input next to a `WITNESS_UTXO`-only Taproot input. -/
+def foreignV0 : Input :=
+  { in0 with
+    prevout := ⟨txid 7, 0⟩
+    nonWitnessUtxo := some (fund 7 (wkey .external 0) 1000)
+    witnessUtxo := some ⟨1000, (wkey .external 0).script⟩ }
+def r_taproot_mixed : Vector := ⟨tctx, psbt [tIn 0 1, foreignV0] [pay 50000, tChange 150000],
+  .hold, [.fundingMissing ⟨txid 1, 0⟩]⟩
+
+/-- Payees and owner outputs. -/
+def r_cooling_off : Vector := ⟨{ ctx with payees := [{ payee with enrolledAt := now - 3600 }] },
+  baseline, .hold, [.payeeCoolingOff "payee"]⟩
+def r_cooling_off_waived : Vector :=
+  ⟨{ ctx with payees := [{ payee with enrolledAt := now - 3600, coolingOff := 0 }] }, baseline, .matched, []⟩
+def r_payee_cap_tight : Vector := ⟨{ ctx with payees := [{ payee with cap := some 55000 }] },
+  p01_04.psbt, .reject, [.payeeCapExceeded "payee"]⟩
+def r_self_transfer : Vector := ⟨ctx, psbt [in0] [own 199000 (wkey .external 10)], .matched, []⟩
+def r_change_last_in_window : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (wkey .internal 19)],
+  .matched, []⟩
+def r_change_past_window : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (wkey .internal 20)],
+  .reject, [.unknownOutput (wpkh (tag .internal) 20)]⟩
+def r_self_last_in_window : Vector := ⟨ctx, psbt [in0] [own 199000 (wkey .external 23)], .matched, []⟩
+def r_self_past_window : Vector := ⟨ctx, psbt [in0] [own 199000 (wkey .external 24)], .reject,
+  [.unknownOutput (wpkh (tag .external) 24)]⟩
+def r_change_used : Vector :=
+  ⟨{ ctx with chain := { chainState with used := chainState.used ++ [(wkey .internal 0).script] } },
+   baseline, .reject, [.unknownOutput (wkey .internal 0).script]⟩
+/-- Self output to the script the transaction spends, even when chain history
+has not caught up. -/
+def r_self_to_spent_script : Vector := ⟨{ ctx with chain := { chainState with used := [] } },
+  psbt [in0] [own 199000 (wkey .external 0)], .reject, [.unknownOutput (wkey .external 0).script]⟩
+def r_payee_claims_owner : Vector := ⟨ctx,
+  psbt [in0] [{ pay 50000 with keys := [.bip32Derivation], derivations := [claim (wkey .internal 5)] }, change0],
+  .reject, [.outputClaimsOwner payeeScript]⟩
+def r_change_wrong_path : Vector := ⟨ctx,
+  psbt [in0] [pay 50000, { change0 with derivations := [claim (wkey .internal 1)] }], .reject,
+  [.outputDerivationMismatch (wkey .internal 0).script]⟩
+def r_input_wrong_path : Vector := ⟨ctx,
+  psbt [{ in0 with derivations := [claim (wkey .external 1)] }] [pay 50000, change0], .reject,
+  [.inputDerivationMismatch ⟨txid 1, 0⟩]⟩
+
+/-- Structure and amounts. -/
+def r_duplicate_input : Vector := ⟨ctx, psbt [in0, in0] [pay 50000, change0], .reject,
+  [.duplicateInput ⟨txid 1, 0⟩]⟩
+def r_outputs_exceed_inputs : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 151000], .reject,
+  [.outputsExceedInputs]⟩
+def r_over_max_money : Vector := ⟨ctx, psbt [inp (wkey .external 0) (fund 1 (wkey .external 0) (maxMoney + 1))]
+  [pay 50000, change0], .reject, [.amountOutOfRange]⟩
+def r_no_outputs : Vector := ⟨ctx, psbt [in0] [], .reject, [.noOutputs]⟩
+def r_fee_at_cap : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 146475], .matched, []⟩
+def r_fee_over_cap : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 146474], .reject, [.feeOverCap 3526 3525]⟩
+def r_fee_absolute_cap : Vector := ⟨{ ctx with rules := { rules with feeCap := 999 } }, baseline, .reject,
+  [.feeOverCap 1000 999]⟩
+
+/-- Rolling caps: 260,000 approved two hours ago plus this 51,000 debit. -/
+def approval (t : Nat) (debit : Nat) (voided : Bool := false) (id : Bytes := txid 0xBB) : Approval :=
+  { txid := id, time := t, debit := debit, voided := voided }
+def r_day_cap : Vector := ⟨{ ctx with history := [approval (now - 7200) 260000] }, baseline, .reject,
+  [.dayCapExceeded 311000]⟩
+def r_day_cap_same_tx : Vector :=
+  ⟨{ ctx with history := [approval (now - 7200) 260000 (id := txid 0xAA)] }, baseline, .matched, []⟩
+def r_day_cap_voided : Vector :=
+  ⟨{ ctx with history := [approval (now - 7200) 260000 (voided := true)] }, baseline, .matched, []⟩
+def r_day_cap_expired : Vector :=
+  ⟨{ ctx with history := [approval (now - day) 260000] }, baseline, .matched, []⟩
+def r_month_cap : Vector :=
+  ⟨{ ctx with history := [approval (now - 10 * day) 950000] }, baseline, .reject, [.monthCapExceeded 1001000]⟩
+
+/-- Locktimes around tip 200, and chain-data age. -/
+def lt (n : Nat) : Psbt := psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := n)
+def r_locktime_tip_minus_100 : Vector := ⟨ctx, lt 100, .matched, []⟩
+def r_locktime_tip_minus_101 : Vector := ⟨ctx, lt 99, .hold, [.locktimeNotAllowed]⟩
+def r_locktime_tip_plus_1 : Vector := ⟨ctx, lt 201, .matched, []⟩
+def r_locktime_tip_plus_2 : Vector := ⟨ctx, lt 202, .hold, [.locktimeNotAllowed]⟩
+def r_locktime_stale_tip : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 7200 } }, lt 201, .hold, [.staleTip]⟩
+def r_locktime_zero_stale_tip_ok : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 7200 } }, baseline, .matched, []⟩
+def r_stale_chain : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - day - 1 } }, baseline, .hold, [.staleChainData]⟩
+def r_window_too_large : Vector :=
+  ⟨{ ctx with account := { wAccount with window := fun _ => 1001 } }, baseline, .hold, [.windowTooLarge]⟩
+
+/-- Sequences: zero is no relative lock (value 0) but signals RBF; a
+time-based lock (type flag bit 22) is a relative lock. -/
+def r_sequence_zero : Vector := ⟨ctx, psbt [in0 0] [pay 50000, change0], .matched, []⟩
+def r_sequence_time_lock : Vector := ⟨ctx, psbt [in0 0x00400001] [pay 50000, change0], .reject,
+  [.relativeTimelock ⟨txid 1, 0⟩]⟩
+def r_rbf_disallowed : Vector := ⟨{ ctx with rules := { rules with allowRbf := false } },
+  p01_21.psbt, .hold, [.rbfNotAllowed]⟩
+
+/-- Precedence: missing funding (HOLD) and an unknown output (REJECT) together
+give REJECT. -/
+def r_reject_beats_hold : Vector := ⟨ctx, psbt [wuOnly] [pay 50000 attacker, change0], .reject,
+  [.fundingMissing ⟨txid 1, 0⟩, .unknownOutput attacker]⟩
+
+theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
+theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
+theorem r_sighash_anyonecanpay_ok : r_sighash_anyonecanpay.passes = true := by decide +kernel
+theorem r_input_key_proprietary_ok : r_input_key_proprietary.passes = true := by decide +kernel
+theorem r_input_partial_sig_ok : r_input_partial_sig.passes = true := by decide +kernel
+theorem r_global_xpub_ok : r_global_xpub.passes = true := by decide +kernel
+theorem r_payee_output_key_ok : r_payee_output_key.passes = true := by decide +kernel
+theorem r_v2_ok_ok : r_v2_ok.passes = true := by decide +kernel
+theorem r_v2_modifiable_ok : r_v2_modifiable.passes = true := by decide +kernel
+theorem r_v0_unsigned_and_v2_key_ok : r_v0_unsigned_and_v2_key.passes = true := by decide +kernel
+theorem r_psbt_v1_ok : r_psbt_v1.passes = true := by decide +kernel
+theorem r_wu_only_wpkh_ok : r_wu_only_wpkh.passes = true := by decide +kernel
+theorem r_wu_only_wpkh_chain_ok : r_wu_only_wpkh_chain.passes = true := by decide +kernel
+theorem r_wu_disagrees_with_chain_ok : r_wu_disagrees_with_chain.passes = true := by decide +kernel
+theorem r_nwu_disagrees_with_chain_ok : r_nwu_disagrees_with_chain.passes = true := by decide +kernel
+theorem r_nwu_index_missing_ok : r_nwu_index_missing.passes = true := by decide +kernel
+theorem r_no_funding_at_all_ok : r_no_funding_at_all.passes = true := by decide +kernel
+theorem r_taproot_wu_only_ok : r_taproot_wu_only.passes = true := by decide +kernel
+theorem r_taproot_sighash_default_ok : r_taproot_sighash_default.passes = true := by decide +kernel
+theorem r_taproot_leaf_hash_ok : r_taproot_leaf_hash.passes = true := by decide +kernel
+theorem r_taproot_internal_key_ok : r_taproot_internal_key.passes = true := by decide +kernel
+theorem r_taproot_mixed_ok : r_taproot_mixed.passes = true := by decide +kernel
+theorem r_cooling_off_ok : r_cooling_off.passes = true := by decide +kernel
+theorem r_cooling_off_waived_ok : r_cooling_off_waived.passes = true := by decide +kernel
+theorem r_payee_cap_tight_ok : r_payee_cap_tight.passes = true := by decide +kernel
+theorem r_self_transfer_ok : r_self_transfer.passes = true := by decide +kernel
+theorem r_change_last_in_window_ok : r_change_last_in_window.passes = true := by decide +kernel
+theorem r_change_past_window_ok : r_change_past_window.passes = true := by decide +kernel
+theorem r_self_last_in_window_ok : r_self_last_in_window.passes = true := by decide +kernel
+theorem r_self_past_window_ok : r_self_past_window.passes = true := by decide +kernel
+theorem r_change_used_ok : r_change_used.passes = true := by decide +kernel
+theorem r_self_to_spent_script_ok : r_self_to_spent_script.passes = true := by decide +kernel
+theorem r_payee_claims_owner_ok : r_payee_claims_owner.passes = true := by decide +kernel
+theorem r_change_wrong_path_ok : r_change_wrong_path.passes = true := by decide +kernel
+theorem r_input_wrong_path_ok : r_input_wrong_path.passes = true := by decide +kernel
+theorem r_duplicate_input_ok : r_duplicate_input.passes = true := by decide +kernel
+theorem r_outputs_exceed_inputs_ok : r_outputs_exceed_inputs.passes = true := by decide +kernel
+theorem r_over_max_money_ok : r_over_max_money.passes = true := by decide +kernel
+theorem r_no_outputs_ok : r_no_outputs.passes = true := by decide +kernel
+theorem r_fee_at_cap_ok : r_fee_at_cap.passes = true := by decide +kernel
+theorem r_fee_over_cap_ok : r_fee_over_cap.passes = true := by decide +kernel
+theorem r_fee_absolute_cap_ok : r_fee_absolute_cap.passes = true := by decide +kernel
+theorem r_day_cap_ok : r_day_cap.passes = true := by decide +kernel
+theorem r_day_cap_same_tx_ok : r_day_cap_same_tx.passes = true := by decide +kernel
+theorem r_day_cap_voided_ok : r_day_cap_voided.passes = true := by decide +kernel
+theorem r_day_cap_expired_ok : r_day_cap_expired.passes = true := by decide +kernel
+theorem r_month_cap_ok : r_month_cap.passes = true := by decide +kernel
+theorem r_locktime_tip_minus_100_ok : r_locktime_tip_minus_100.passes = true := by decide +kernel
+theorem r_locktime_tip_minus_101_ok : r_locktime_tip_minus_101.passes = true := by decide +kernel
+theorem r_locktime_tip_plus_1_ok : r_locktime_tip_plus_1.passes = true := by decide +kernel
+theorem r_locktime_tip_plus_2_ok : r_locktime_tip_plus_2.passes = true := by decide +kernel
+theorem r_locktime_stale_tip_ok : r_locktime_stale_tip.passes = true := by decide +kernel
+theorem r_locktime_zero_stale_tip_ok_ok : r_locktime_zero_stale_tip_ok.passes = true := by decide +kernel
+theorem r_stale_chain_ok : r_stale_chain.passes = true := by decide +kernel
+theorem r_window_too_large_ok : r_window_too_large.passes = true := by decide +kernel
+theorem r_sequence_zero_ok : r_sequence_zero.passes = true := by decide +kernel
+theorem r_sequence_time_lock_ok : r_sequence_time_lock.passes = true := by decide +kernel
+theorem r_rbf_disallowed_ok : r_rbf_disallowed.passes = true := by decide +kernel
+theorem r_reject_beats_hold_ok : r_reject_beats_hold.passes = true := by decide +kernel
+
+theorem r_malformed : checkDecoded ctx .malformed = .reject := rfl
+theorem r_unsupported : checkDecoded ctx .unsupported = .hold := rfl
+
+/-! ## All vectors, for the export and one aggregate check -/
+
+def p01Vectors : List (String × Vector) := [
+  ("p01_00", p01_00),
+  ("p01_01", p01_01),
+  ("p01_02", p01_02),
+  ("p01_03", p01_03),
+  ("p01_04", p01_04),
+  ("p01_05", p01_05),
+  ("p01_06", p01_06),
+  ("p01_07", p01_07),
+  ("p01_08", p01_08),
+  ("p01_09", p01_09),
+  ("p01_10", p01_10),
+  ("p01_11", p01_11),
+  ("p01_12", p01_12),
+  ("p01_13", p01_13),
+  ("p01_14", p01_14),
+  ("p01_15", p01_15),
+  ("p01_16", p01_16),
+  ("p01_17", p01_17),
+  ("p01_18", p01_18),
+  ("p01_19", p01_19),
+  ("p01_20", p01_20),
+  ("p01_21", p01_21),
+  ("p01_22", p01_22),
+  ("p01_23", p01_23),
+  ("p01_24", p01_24),
+  ("p01_25", p01_25),
+  ("p01_26", p01_26),
+  ("p01_27", p01_27),
+  ("p01_28", p01_28),
+  ("p01_29", p01_29),
+  ("p01_30", p01_30),
+  ("p01_31", p01_31)]
+
+def ruleVectors : List (String × Vector) := [
+  ("r_sighash_all", r_sighash_all),
+  ("r_sighash_default_on_wpkh", r_sighash_default_on_wpkh),
+  ("r_sighash_anyonecanpay", r_sighash_anyonecanpay),
+  ("r_input_key_proprietary", r_input_key_proprietary),
+  ("r_input_partial_sig", r_input_partial_sig),
+  ("r_global_xpub", r_global_xpub),
+  ("r_payee_output_key", r_payee_output_key),
+  ("r_v2_ok", r_v2_ok),
+  ("r_v2_modifiable", r_v2_modifiable),
+  ("r_v0_unsigned_and_v2_key", r_v0_unsigned_and_v2_key),
+  ("r_psbt_v1", r_psbt_v1),
+  ("r_wu_only_wpkh", r_wu_only_wpkh),
+  ("r_wu_only_wpkh_chain", r_wu_only_wpkh_chain),
+  ("r_wu_disagrees_with_chain", r_wu_disagrees_with_chain),
+  ("r_nwu_disagrees_with_chain", r_nwu_disagrees_with_chain),
+  ("r_nwu_index_missing", r_nwu_index_missing),
+  ("r_no_funding_at_all", r_no_funding_at_all),
+  ("r_taproot_wu_only", r_taproot_wu_only),
+  ("r_taproot_sighash_default", r_taproot_sighash_default),
+  ("r_taproot_leaf_hash", r_taproot_leaf_hash),
+  ("r_taproot_internal_key", r_taproot_internal_key),
+  ("r_taproot_mixed", r_taproot_mixed),
+  ("r_cooling_off", r_cooling_off),
+  ("r_cooling_off_waived", r_cooling_off_waived),
+  ("r_payee_cap_tight", r_payee_cap_tight),
+  ("r_self_transfer", r_self_transfer),
+  ("r_change_last_in_window", r_change_last_in_window),
+  ("r_change_past_window", r_change_past_window),
+  ("r_self_last_in_window", r_self_last_in_window),
+  ("r_self_past_window", r_self_past_window),
+  ("r_change_used", r_change_used),
+  ("r_self_to_spent_script", r_self_to_spent_script),
+  ("r_payee_claims_owner", r_payee_claims_owner),
+  ("r_change_wrong_path", r_change_wrong_path),
+  ("r_input_wrong_path", r_input_wrong_path),
+  ("r_duplicate_input", r_duplicate_input),
+  ("r_outputs_exceed_inputs", r_outputs_exceed_inputs),
+  ("r_over_max_money", r_over_max_money),
+  ("r_no_outputs", r_no_outputs),
+  ("r_fee_at_cap", r_fee_at_cap),
+  ("r_fee_over_cap", r_fee_over_cap),
+  ("r_fee_absolute_cap", r_fee_absolute_cap),
+  ("r_day_cap", r_day_cap),
+  ("r_day_cap_same_tx", r_day_cap_same_tx),
+  ("r_day_cap_voided", r_day_cap_voided),
+  ("r_day_cap_expired", r_day_cap_expired),
+  ("r_month_cap", r_month_cap),
+  ("r_locktime_tip_minus_100", r_locktime_tip_minus_100),
+  ("r_locktime_tip_minus_101", r_locktime_tip_minus_101),
+  ("r_locktime_tip_plus_1", r_locktime_tip_plus_1),
+  ("r_locktime_tip_plus_2", r_locktime_tip_plus_2),
+  ("r_locktime_stale_tip", r_locktime_stale_tip),
+  ("r_locktime_zero_stale_tip_ok", r_locktime_zero_stale_tip_ok),
+  ("r_stale_chain", r_stale_chain),
+  ("r_window_too_large", r_window_too_large),
+  ("r_sequence_zero", r_sequence_zero),
+  ("r_sequence_time_lock", r_sequence_time_lock),
+  ("r_rbf_disallowed", r_rbf_disallowed),
+  ("r_reject_beats_hold", r_reject_beats_hold)]
+
+theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
+  decide +kernel
+
+end Aegis.Checker.Vectors

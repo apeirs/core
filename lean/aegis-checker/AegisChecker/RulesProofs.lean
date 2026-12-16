@@ -1,0 +1,176 @@
+import AegisChecker.RulesSpec
+
+/-!
+Proofs of the statements at the end of `RulesSpec.lean`. They say what a MATCH
+from `check` guarantees, so a reviewer can judge the rules by these consequences
+as well as by their text.
+-/
+namespace Aegis.Checker
+
+theorem need_nil {b : Bool} {f : Finding} : need b f = [] ↔ b = true := by
+  cases b <;> simp [need]
+
+theorem verdict_matched {fs : List Finding} : verdict fs = .matched ↔ fs = [] := by
+  unfold verdict
+  cases fs with
+  | nil => simp
+  | cons f fs => split <;> simp
+
+theorem verdict_reject {fs : List Finding} {f : Finding} (h : f ∈ fs)
+    (hs : f.severity = .reject) : verdict fs = .reject := by
+  have hany : fs.any (fun f => f.severity == .reject) = true :=
+    List.any_eq_true.mpr ⟨f, h, by simp [hs]⟩
+  simp [verdict, hany]
+
+theorem match_iff_no_findings : MatchIffNoFindingsStmt := fun _ _ => verdict_matched
+
+theorem reject_dominates : RejectDominatesStmt := fun _ _ _ h hs => verdict_reject h hs
+
+/-- The pieces of `findings` that a MATCH forces empty. -/
+theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
+    txFindings ctx p = [] ∧
+    (∀ i ∈ p.inputs, inputFindings ctx p i = []) ∧
+    (∀ o ∈ p.outputs, outputFindings ctx p o = []) ∧
+    (match fundingAll ctx p with
+     | some fs => amountFindings ctx p fs
+     | none => []) = [] := by
+  have h' := (match_iff_no_findings ctx p).mp h
+  simp only [findings, List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h'
+  exact ⟨h'.1.1.1.1, h'.1.1.2, h'.1.2, h'.2⟩
+
+theorem locate_some {a : Account} {s : Bytes} {k : DerivedKey} (h : locate a s = some k) :
+    k ∈ a.keys ∧ k.script = s ∧ k.index < bound a k.chain := by
+  have hp := List.find?_some h
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hp
+  exact ⟨List.mem_of_find?_eq_some h, hp.1, hp.2⟩
+
+theorem payeeOf_some {ctx : Context} {s : Bytes} {e : Payee} (h : payeeOf ctx s = some e) :
+    e ∈ ctx.payees ∧ s ∈ e.scripts := by
+  have hp := List.find?_some h
+  simp only [List.contains_iff_mem] at hp
+  exact ⟨List.mem_of_find?_eq_some h, hp⟩
+
+theorem isPayee_false {ctx : Context} {p : Psbt} {o : Output} (h : isPayee ctx p o = false) :
+    payeeOf ctx o.txout.script = none := by
+  unfold isPayee classify at h
+  cases hp : payeeOf ctx o.txout.script with
+  | none => rfl
+  | some e => simp [hp] at h
+
+theorem fresh_true {ctx : Context} {p : Psbt} {s : Bytes} (h : fresh ctx p s = true) :
+    s ∉ ctx.chain.used ∧ s ∉ spentScripts ctx p := by
+  simp [fresh] at h
+  exact h
+
+theorem classify_cases (ctx : Context) (p : Psbt) (o : Output) :
+    (∃ e, classify ctx p o = .payee e ∧ payeeOf ctx o.txout.script = some e) ∨
+    (∃ k, classify ctx p o = .change k ∧ locate ctx.account o.txout.script = some k ∧
+      fresh ctx p o.txout.script = true ∧ k.chain = .internal) ∨
+    (∃ k, classify ctx p o = .self k ∧ locate ctx.account o.txout.script = some k ∧
+      fresh ctx p o.txout.script = true ∧ k.chain = .external) ∨
+    classify ctx p o = .unknown := by
+  unfold classify
+  split
+  · rename_i e he; exact Or.inl ⟨e, rfl, he⟩
+  · split
+    · rename_i k hk
+      split
+      · rename_i hf
+        split
+        · rename_i hc; exact Or.inr (Or.inl ⟨k, rfl, hk, hf, hc⟩)
+        · rename_i hc; exact Or.inr (Or.inr (Or.inl ⟨k, rfl, hk, hf, hc⟩))
+      · exact Or.inr (Or.inr (Or.inr rfl))
+    · exact Or.inr (Or.inr (Or.inr rfl))
+
+theorem match_outputs : MatchOutputsStmt := by
+  intro ctx p h o ho
+  have hnil := (nil_parts h).2.2.1 o ho
+  unfold outputFindings at hnil
+  simp only [List.append_eq_nil_iff] at hnil
+  obtain ⟨⟨_, hcls⟩, _⟩ := hnil
+  rcases classify_cases ctx p o with ⟨e, hc, hp⟩ | ⟨k, hc, hl, hf, hch⟩ | ⟨k, hc, hl, hf, hch⟩ | hc
+  · rw [hc] at hcls
+    simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hcls
+    exact Or.inl ⟨e, (payeeOf_some hp).1, (payeeOf_some hp).2, hcls.1⟩
+  · obtain ⟨hk, hks, hki⟩ := locate_some hl
+    obtain ⟨hu, hs⟩ := fresh_true hf
+    exact Or.inr ⟨k, hk, hks, hki, hu, hs, Or.inl hch⟩
+  · obtain ⟨hk, hks, hki⟩ := locate_some hl
+    obtain ⟨hu, hs⟩ := fresh_true hf
+    rw [hc] at hcls
+    simp only [List.append_eq_nil_iff, need_nil, Bool.not_eq_true'] at hcls
+    refine Or.inr ⟨k, hk, hks, hki, hu, hs, Or.inr ?_⟩
+    intro o' ho'
+    apply isPayee_false
+    have hall := hcls.1
+    unfold hasPayee at hall
+    simp only [List.any_eq_false] at hall
+    simpa using hall o' ho'
+  · rw [hc] at hcls
+    simp at hcls
+
+theorem fundingAll_some {ctx : Context} {p : Psbt} {fs : List TxOut}
+    (h : fundingAll ctx p = some fs) :
+    fs = p.inputs.filterMap (funding ctx p) := by
+  unfold fundingAll at h
+  split at h
+  · exact (Option.some.inj h).symm
+  · contradiction
+
+theorem match_amounts : MatchAmountsStmt := by
+  intro ctx p h
+  obtain ⟨_, hin, _, hamt⟩ := nil_parts h
+  have hall : p.inputs.all (fun i => (funding ctx p i).isSome) = true := by
+    rw [List.all_eq_true]
+    intro i hi
+    have := hin i hi
+    unfold inputFindings at this
+    simp only [List.append_eq_nil_iff, need_nil] at this
+    exact this.1.1.1.1.2
+  have hf : fundingAll ctx p = some (p.inputs.filterMap (funding ctx p)) := by
+    simp only [fundingAll, hall, ite_true]
+  rw [hf] at hamt
+  refine ⟨_, hf, ?_, ?_⟩
+  · intro t ht
+    rw [List.mem_filterMap] at ht
+    obtain ⟨i, hi, hfi⟩ := ht
+    have := hin i hi
+    unfold inputFindings at this
+    simp only [List.append_eq_nil_iff, hfi] at this
+    have h3 := this.1.1.1.2
+    cases hl : locate ctx.account t.script with
+    | none => simp [hl] at h3
+    | some k => rfl
+  · simp only at hamt
+    unfold amountFindings at hamt
+    dsimp only at hamt
+    split at hamt
+    · rename_i hg
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+      split at hamt
+      · rename_i hle
+        simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hamt
+        obtain ⟨⟨⟨⟨hfee, hpay⟩, _⟩, _⟩, _⟩ := hamt
+        unfold feeLimit at hfee
+        exact ⟨hle, hg.1.2, Nat.le_trans hfee (Nat.min_le_right _ _),
+          Nat.le_trans hfee (Nat.min_le_left _ _), hpay⟩
+      · simp at hamt
+    · simp at hamt
+
+theorem match_silent_fields : MatchSilentFieldsStmt := by
+  intro ctx p h
+  obtain ⟨htx, hin, _, _⟩ := nil_parts h
+  unfold txFindings at htx
+  simp only [List.append_eq_nil_iff, need_nil, beq_iff_eq] at htx
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hver⟩, hlt⟩, hrbf⟩, hsplit⟩ := htx
+  refine ⟨hver, hlt, ?_, ?_, ?_⟩
+  · intro i hi
+    have := hin i hi
+    unfold inputFindings at this
+    simp only [List.append_eq_nil_iff, need_nil, Bool.not_eq_true'] at this
+    exact ⟨this.2, this.1.2⟩
+  · simpa using hsplit
+  · intro hr
+    simpa [hr] using hrbf
+
+end Aegis.Checker
