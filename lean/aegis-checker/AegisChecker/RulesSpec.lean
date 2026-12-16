@@ -333,8 +333,9 @@ or the phone's own chain source. -/
 def trusted (ctx : Context) (i : Input) : Option TxOut :=
   (nwuOut i).orElse (fun _ => chainOut ctx i)
 
-/-- Funding as any evidence claims it, used only to decide whether every input
-is Taproot. -/
+/-- Funding as any evidence claims it, including an unchecked `WITNESS_UTXO`.
+Used only to decide whether every input is Taproot; every other rule reads
+`funding`. -/
 def claimed (ctx : Context) (i : Input) : Option TxOut :=
   (trusted ctx i).orElse (fun _ => i.witnessUtxo)
 
@@ -367,8 +368,11 @@ def fundingAll (ctx : Context) (p : Psbt) : Option (List TxOut) :=
     some (p.inputs.filterMap (funding ctx p))
   else none
 
+/-- Scripts this transaction spends, from established funding only, so a
+host-supplied `WITNESS_UTXO` outside the Taproot exception cannot change how an
+output is classified. -/
 def spentScripts (ctx : Context) (p : Psbt) : List Bytes :=
-  p.inputs.filterMap (fun i => (claimed ctx i).map TxOut.script)
+  p.inputs.filterMap (fun i => (funding ctx p i).map TxOut.script)
 
 /-! ## Inputs -/
 
@@ -635,7 +639,7 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (p.txVersion == 2) .versionNotTwo ++
   need (locktimeAllowed ctx p.locktime) .locktimeNotAllowed ++
   need (ctx.rules.allowRbf || !signalsRbf p) .rbfNotAllowed ++
-  need ((p.outputs.filter (isChange ctx p)).length ≤ 1) .splitChange
+  need (decide ((p.outputs.filter (isChange ctx p)).length ≤ 1)) .splitChange
 
 /-- One finding for each input whose outpoint appears more than once. -/
 def duplicateFindings (p : Psbt) : List Finding :=

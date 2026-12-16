@@ -40,6 +40,10 @@
    "decision": "HOLD",
    "because":
    ["Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_wu_claims_change_script",
+   "decision": "HOLD",
+   "because":
+   ["Aegis.Checker.Finding.fundingMissing { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
   {"name": "r_wu_only_wpkh_chain", "decision": "MATCH", "because": []},
   {"name": "r_wu_disagrees_with_chain",
    "decision": "REJECT",

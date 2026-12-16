@@ -358,6 +358,11 @@ def r_psbt_v1 : Vector := ⟨ctx, { baseline with psbtVersion := 1 }, .hold, [.u
 def wuOnly : Input := { in0 with nonWitnessUtxo := none, keys := [.witnessUtxo, .bip32Derivation] }
 def r_wu_only_wpkh : Vector := ⟨ctx, psbt [wuOnly] [pay 50000, change0], .hold,
   [.fundingMissing ⟨txid 1, 0⟩]⟩
+/-- An unchecked `WITNESS_UTXO` that claims the change script is spent must not
+turn the change into an owner reuse: the input is unfunded, so HOLD. -/
+def r_wu_claims_change_script : Vector := ⟨ctx,
+  psbt [{ wuOnly with witnessUtxo := some ⟨200000, (wkey .internal 0).script⟩ }] [pay 50000, change0],
+  .hold, [.fundingMissing ⟨txid 1, 0⟩]⟩
 def ctxChain : Context :=
   { ctx with chain := { chainState with utxos := [(⟨txid 1, 0⟩, ⟨200000, (wkey .external 0).script⟩)] } }
 def r_wu_only_wpkh_chain : Vector := ⟨ctxChain, psbt [wuOnly] [pay 50000, change0], .matched, []⟩
@@ -584,6 +589,7 @@ theorem r_v2_modifiable_ok : r_v2_modifiable.passes = true := by decide +kernel
 theorem r_v0_unsigned_and_v2_key_ok : r_v0_unsigned_and_v2_key.passes = true := by decide +kernel
 theorem r_psbt_v1_ok : r_psbt_v1.passes = true := by decide +kernel
 theorem r_wu_only_wpkh_ok : r_wu_only_wpkh.passes = true := by decide +kernel
+theorem r_wu_claims_change_script_ok : r_wu_claims_change_script.passes = true := by decide +kernel
 theorem r_wu_only_wpkh_chain_ok : r_wu_only_wpkh_chain.passes = true := by decide +kernel
 theorem r_wu_disagrees_with_chain_ok : r_wu_disagrees_with_chain.passes = true := by decide +kernel
 theorem r_nwu_disagrees_with_chain_ok : r_nwu_disagrees_with_chain.passes = true := by decide +kernel
@@ -707,6 +713,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_v0_unsigned_and_v2_key", r_v0_unsigned_and_v2_key),
   ("r_psbt_v1", r_psbt_v1),
   ("r_wu_only_wpkh", r_wu_only_wpkh),
+  ("r_wu_claims_change_script", r_wu_claims_change_script),
   ("r_wu_only_wpkh_chain", r_wu_only_wpkh_chain),
   ("r_wu_disagrees_with_chain", r_wu_disagrees_with_chain),
   ("r_nwu_disagrees_with_chain", r_nwu_disagrees_with_chain),
