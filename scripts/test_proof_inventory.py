@@ -100,9 +100,7 @@ class ProofInventoryTests(unittest.TestCase):
                         self.assertTrue(vectors[key])
                     if fields.get("spec_locked") == "false":
                         name = fields["symbol"].split(".")[-1]
-                        kind = fields.get("declaration", "theorem")
-                        self.assertIn(kind, ("theorem", "def"))
-                        self.assertRegex(read(fields["source"]), rf"(?m)^{kind} {re.escape(name)}\b")
+                        self.assertRegex(read(fields["source"]), rf"(?m)^theorem {re.escape(name)}\b")
                     else:
                         name = fields["statement_def"].split(".")[-1]
                         self.assertRegex("\n".join(sources), rf"(?m)^def {re.escape(name)}\b")

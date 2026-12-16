@@ -243,46 +243,6 @@ packages:
         scope: membership
         vector_samples: [cases]
         status: verified
-      - id: domain_merkle_extractD
-        symbol: DomainMerkle.extractD
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
-      - id: domain_merkle_soundnessExtract
-        symbol: DomainMerkle.soundnessExtract
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
-      - id: domain_merkle_extractCollisionOfNe
-        symbol: DomainMerkle.extractCollisionOfNe
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
-      - id: domain_merkle_extractCollision
-        symbol: DomainMerkle.extractCollision
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
-      - id: domain_merkle_bindingExtract
-        symbol: DomainMerkle.bindingExtract
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
       - id: domain_merkle_binding
         symbol: DomainMerkle.binding
         source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
@@ -315,22 +275,6 @@ packages:
         spec_locked: false
         scope: membership
         vector_samples: [cases]
-        status: verified
-      - id: domain_merkle_paddingExtract
-        symbol: DomainMerkle.paddingExtract
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
-        status: verified
-      - id: domain_merkle_paddingExtract_full
-        symbol: DomainMerkle.paddingExtract_full
-        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
-        spec_locked: false
-        declaration: def
-        scope: extraction
-        vector_samples: []
         status: verified
       - id: domain_merkle_padding_soundness
         symbol: DomainMerkle.padding_soundness

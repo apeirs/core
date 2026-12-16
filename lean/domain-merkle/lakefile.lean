@@ -9,6 +9,7 @@ lean_lib DomainMerkle
 @[default_target]
 lean_exe axioms where
   root := `Axioms
+  supportInterpreter := true
 
 @[default_target]
 lean_exe «export-vectors» where
