@@ -1,5 +1,15 @@
 # Continuon Aegis
 
+## Current direction · 16 December 2026
+
+Aegis is a **phone verifier** for people who keep their bitcoin on existing single-key addresses with a hardware wallet. Their own wallet (Sparrow, Electrum, Nunchuk, Bitcoin Core, Trezor Suite or Ledger Live) builds the transaction. The Aegis phone app checks it against a payee book and rules the computer cannot change, and the owner signs on their Trezor, Ledger or QR signer only when both screens agree. No coins move. The full specification is in [phone-verifier.md](phone-verifier.md).
+
+This replaces the earlier plan in which an Aegis desktop app replaced Trezor Suite as the host. The desktop harness under [payments/experiments/regtest](payments/experiments/regtest/README.md) is now the optional reference builder and test bed. The proof obligations in [verification.md](verification.md) still apply, placed as in [phone-verifier.md §9](phone-verifier.md#9-verification).
+
+The rest of this page is the earlier treasury continuity draft (issue #199), on hold since 15 December 2026. Its threat model, trial and implementation plan are kept for reference.
+
+## Archived treasury continuity draft (v0.1)
+
 **Draft product specification · v0.1 · 15 December 2026**
 
 Before an owner approves a Bitcoin payment, can an independent reader explain **what would leave, what would remain and who could still spend it**?
