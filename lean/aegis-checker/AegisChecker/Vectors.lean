@@ -6,10 +6,16 @@ import AegisChecker.RulesSpec
 Every expected decision below was worked out by hand from the text of
 `aegis/phone-verifier.md` §5, not by running `check`. Each vector also names the
 findings that must be among the reasons, so a vector cannot pass by refusing for
-an unrelated reason.
+an unrelated reason. The named findings are a required subset, not the full
+list: `check` may report more (for example a second finding caused by the same
+input), and a differential test should compare the decision exactly and the
+named findings as a subset.
 
 `p01_*` are the 31 malicious-host cases of the P01 emulator study (Trezor T2T1
 2.10.0, December 2026; cases.py in the study files), plus its honest baseline.
+The study and its cases.py were written for this project, not taken from a
+third party; the case list is a description of host behaviour, re-derived here
+by hand.
 They are rebuilt here on the abstract PSBT the checker sees: the same amounts,
 paths, sequences, locktimes and versions, with toy scripts and keys. Byte-level
 PSBTs of the same cases are the reference checker's job (work-plan phase 1).
@@ -533,6 +539,12 @@ def ctxPayeeWindow (dayCap monthCap : Option Nat) (age : Nat) : Context :=
     history := [approval (now - age) 81000 (paid := [("payee", 80000)])] }
 def r_payee_day_cap : Vector := ⟨ctxPayeeWindow (some 120000) none 7200, baseline, .reject,
   [.payeeDayCapExceeded "payee"]⟩
+/-- Two `paid` entries for one payee in one approval both count: 40,000 +
+40,000 + 50,000 = 130,000 > 120,000. -/
+def r_payee_paid_repeated : Vector := ⟨{ ctx with
+    payees := [{ payee with dayCap := some 120000 }]
+    history := [approval (now - 7200) 81000 (paid := [("payee", 40000), ("payee", 40000)])] },
+  baseline, .reject, [.payeeDayCapExceeded "payee"]⟩
 def r_payee_day_cap_at : Vector := ⟨ctxPayeeWindow (some 130000) none 7200, baseline, .matched, []⟩
 def r_payee_month_cap : Vector := ⟨ctxPayeeWindow (some 120000) (some 120000) (2 * day), baseline,
   .reject, [.payeeMonthCapExceeded "payee"]⟩
@@ -648,6 +660,7 @@ theorem r_dust_below_ok : r_dust_below.passes = true := by decide +kernel
 theorem r_dust_at_ok : r_dust_at.passes = true := by decide +kernel
 theorem r_dust_taproot_change_ok : r_dust_taproot_change.passes = true := by decide +kernel
 theorem r_payee_day_cap_ok : r_payee_day_cap.passes = true := by decide +kernel
+theorem r_payee_paid_repeated_ok : r_payee_paid_repeated.passes = true := by decide +kernel
 theorem r_payee_day_cap_at_ok : r_payee_day_cap_at.passes = true := by decide +kernel
 theorem r_payee_month_cap_ok : r_payee_month_cap.passes = true := by decide +kernel
 theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = true := by decide +kernel
@@ -772,6 +785,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_dust_at", r_dust_at),
   ("r_dust_taproot_change", r_dust_taproot_change),
   ("r_payee_day_cap", r_payee_day_cap),
+  ("r_payee_paid_repeated", r_payee_paid_repeated),
   ("r_payee_day_cap_at", r_payee_day_cap_at),
   ("r_payee_month_cap", r_payee_month_cap),
   ("r_change_reserved_elsewhere", r_change_reserved_elsewhere),

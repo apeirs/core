@@ -188,7 +188,8 @@ structure Approval where
   debit : Nat
   /-- One of its inputs is confirmed spent by a different transaction. -/
   voided : Bool
-  /-- Total paid to each payee, by payee name. -/
+  /-- Amounts paid to each payee, by payee name. Entries for the same name add
+up, so a repeated name cannot hide part of a total. -/
   paid : List (String × Nat)
 
 structure Rules where
@@ -560,7 +561,8 @@ def windowTotal (ctx : Context) (p : Psbt) (len : Nat) : Nat :=
   ((counted ctx p len).map Approval.debit).sum
 
 def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
-  ((counted ctx p len).map (fun h => (h.paid.lookup e.name).getD 0)).sum
+  ((counted ctx p len).map (fun h =>
+    ((h.paid.filter (fun q => q.1 == e.name)).map Prod.snd).sum)).sum
 
 def day : Nat := 86400
 
