@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Run one DeepSeek review pass on a PR through OpenRouter (stdlib only).
+"""Run one AI review pass on a PR through OpenRouter (stdlib only).
 
-Used by .github/workflows/deepseek-review.yml. Three steps, each run with only
-the credentials it needs:
+Used by .github/workflows/openrouter-review.yml. Each pass comes from one model
+family (AGENTS.md §1.7): FAMILY is a key of PROFILES (deepseek, meta). Three
+steps, each run with only the credentials it needs:
 
-  disclosures PR_BODY_FILE COMMITS_FILE    # no credentials; fails if DeepSeek helped write the PR
-  prepare PR BASE HEAD OUT_DIR [DIFF_BASE] # no credentials; builds the model input from Git objects
-  review OUT_DIR MODEL EFFORT HANDLE RUN_URL   # OPENROUTER_API_KEY only; writes OUT_DIR/review.md
+  disclosures FAMILY PR_BODY_FILE COMMITS_FILE  # no credentials; fails if FAMILY helped write the PR
+  prepare PR BASE HEAD OUT_DIR [DIFF_BASE]      # no credentials; builds the model input from Git objects
+  review FAMILY OUT_DIR MODEL EFFORT HANDLE RUN_URL  # OPENROUTER_API_KEY only; writes OUT_DIR/review.md
 
 The PR's code is never run: its diff and files are read as Git objects (via
 review_package.py) and sent to the model as untrusted data. The review header
@@ -22,6 +23,7 @@ import re
 import subprocess
 import sys
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,21 +31,48 @@ import check_review_passes as counter  # noqa: E402
 import review_package  # noqa: E402
 
 OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1")
-# Roughly 100k-130k tokens of code: inside DeepSeek's context with room to answer.
-MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
+# Roughly 100k-130k tokens of code: inside every profile's context with room to answer.
+MAX_INPUT_CHARS = int(os.environ.get("REVIEW_MAX_INPUT_CHARS", "400000"))
 # Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
-# V4.1 Flash allows 393,216 output tokens; 64k ran out on 3 of the first 6 runs.
-MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "200000"))
-REQUEST_TIMEOUT = int(os.environ.get("DEEPSEEK_REQUEST_TIMEOUT", "3000"))
+# DeepSeek V4.1 Flash allows 393,216 output tokens and Muse Ember 1.1 524,288; 64k
+# ran out on 3 of the first 6 DeepSeek runs.
+MAX_OUTPUT_TOKENS = int(os.environ.get("REVIEW_MAX_OUTPUT_TOKENS", "200000"))
+REQUEST_TIMEOUT = int(os.environ.get("REVIEW_REQUEST_TIMEOUT", "3000"))
 # review_package.build() messages that mean "too large", the only reason to reduce.
 SIZE_REFUSALS = ("Source budget", "Serialized Markdown exceeds")
-DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
-# OpenRouter effort names; V4.1 Flash supports low, high and max, V4 Pro high and xhigh.
-EFFORTS = ("high", "max", "xhigh", "low", "off")
 GITHUB_BODY_LIMIT = 65000
-MODEL_ID = re.compile(r"deepseek/[a-z0-9][a-z0-9._-]*")
 # Ids that are not general code reviewers (provers, OCR, vision).
 SKIP_AUTO = re.compile(r"prover|ocr|janus|vision|-vl\b|vl2|-base\b|-exp\b")
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One model family that can give a §1.7 pass. `family` is the counter's family key."""
+    family: str
+    name: str
+    default_model: str
+    model_id: re.Pattern
+    # OpenRouter reasoning effort names the family's models accept; "off" disables thinking.
+    efforts: tuple[str, ...]
+
+
+PROFILES = {
+    # V4.1 Flash supports low, high and max, V4 Pro high and xhigh.
+    "deepseek": Profile("deepseek", "DeepSeek", "deepseek/deepseek-v4.1-flash-1214",
+                        re.compile(r"deepseek/[a-z0-9][a-z0-9._-]*"),
+                        ("high", "max", "xhigh", "low", "off")),
+    # Meta's Muse models (counted as the Meta family, like Llama). Thinking is always
+    # on for Ember 1.1, from minimal to max, so there is no "off".
+    "meta": Profile("meta", "Muse (Meta)", "meta/muse-ember-1.1:free",
+                    re.compile(r"meta/muse-[a-z0-9][a-z0-9._-]*(:free)?"),
+                    ("high", "max", "medium", "low", "minimal")),
+}
+
+
+def profile(family: str) -> Profile:
+    if family not in PROFILES:
+        die(f"Family must be one of {', '.join(PROFILES)}, got {family!r}.")
+    return PROFILES[family]
 
 SYSTEM_PROMPT = """You are an independent reviewer for the open-source repository \
 post-quantum-reserve/core. You are given a review package for one pull request: \
@@ -91,15 +120,17 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def only_deepseek(model: str) -> bool:
-    return counter.families_in(model) == {"deepseek"}
+def only_family(model: str, family: str) -> bool:
+    return counter.families_in(model) == {family}
 
 
-def check_disclosures(text: str) -> str | None:
-    """Return why a DeepSeek pass could not count on this PR, or None."""
+def check_disclosures(text: str, family: str = "deepseek") -> str | None:
+    """Return why a pass from this family could not count on this PR, or None."""
+    prof = profile(family)
     families, ambiguous = counter.scan_disclosures(text)
-    if "deepseek" in families:
-        return "DeepSeek models helped write this PR (Assisted-by / Co-Authored-By), so a DeepSeek pass cannot count."
+    if family in families:
+        return (f"{prof.name} models helped write this PR (Assisted-by / Co-Authored-By), "
+                f"so a {prof.name} pass cannot count.")
     if ambiguous:
         return (f"An Assisted-by line names no model ({ambiguous[0][:60]!r}), so no AI pass can count. "
                 "Name the model in the PR body first.")
@@ -156,7 +187,7 @@ def prepare(number: str, base: str, head: str, out_dir: str, diff_base: str | No
         mode = "reduced"
         text = slim_package(number, base, head, diff_base)
     if len(text) > MAX_INPUT_CHARS:
-        die(f"PR #{number} is too large for one DeepSeek pass ({len(text)} chars, limit {MAX_INPUT_CHARS}).")
+        die(f"PR #{number} is too large for one review pass ({len(text)} chars, limit {MAX_INPUT_CHARS}).")
     (out / "input.md").write_text(text, encoding="utf-8")
     (out / "meta.json").write_text(json.dumps({"pr": number, "head": head, "base": base, "mode": mode,
                                                        "stacked": bool(diff_base and diff_base != base)}))
@@ -175,24 +206,27 @@ def api(method: str, path: str, body: dict | None = None, timeout: int = 60) -> 
         return json.load(resp)
 
 
-def pick_auto_model(models: list[dict]) -> str:
-    """The newest general DeepSeek model on OpenRouter that names no other family."""
+def pick_auto_model(models: list[dict], family: str = "deepseek") -> str:
+    """The newest general model of the family on OpenRouter that names no other family."""
+    prof = profile(family)
     usable = [m for m in models
-              if MODEL_ID.fullmatch(m.get("id", "")) and only_deepseek(m["id"])
+              if prof.model_id.fullmatch(m.get("id", "")) and only_family(m["id"], family)
+              and not m["id"].endswith(":free")
               and not SKIP_AUTO.search(m["id"]) and (m.get("context_length") or 0) >= 128000]
     if not usable:
-        die("No DeepSeek model with a 128k context found on OpenRouter; pass one explicitly.")
+        die(f"No {prof.name} model with a 128k context found on OpenRouter; pass one explicitly.")
     return max(usable, key=lambda m: m.get("created") or 0)["id"]
 
 
-def resolve_model(requested: str) -> str:
-    requested = (requested or DEFAULT_MODEL).strip()
+def resolve_model(requested: str, family: str = "deepseek") -> str:
+    prof = profile(family)
+    requested = (requested or prof.default_model).strip()
     if requested == "auto":
-        model = pick_auto_model(api("GET", "/models")["data"])
+        model = pick_auto_model(api("GET", "/models")["data"], family)
         print(f"Auto-selected model: {model}")
         return model
-    if not MODEL_ID.fullmatch(requested) or not only_deepseek(requested):
-        die(f"Model must be an OpenRouter DeepSeek id such as deepseek/deepseek-chat, got {requested!r}.")
+    if not prof.model_id.fullmatch(requested) or not only_family(requested, family):
+        die(f"Model must be an OpenRouter {prof.name} id such as {prof.default_model}, got {requested!r}.")
     return requested
 
 
@@ -213,12 +247,14 @@ def clean_review(text: str) -> str:
 
 
 def assemble(review: str, handle: str, model: str, session: str, head: str,
-             run_url: str, mode: str, effort: str = "", stacked: bool = False) -> str:
+             run_url: str, mode: str, effort: str = "", stacked: bool = False,
+             family: str = "deepseek") -> str:
+    name = profile(family).name
     if stacked:
         # The diff leaves out main..base, so this must never count as a §1.7 pass, even
         # if the PR is later retargeted to main with the same head: no Reviewer: line.
         header = (f"Stacked-PR preview review: does not count toward AGENTS.md §1.7. Re-run once this PR "
-                  f"targets main.\nDeepSeek via GitHub Actions + OpenRouter ({model}), session {session}, "
+                  f"targets main.\n{name} via GitHub Actions + OpenRouter ({model}), session {session}, "
                   f"head {head}\n")
     else:
         header = (f"Reviewer: @{handle} via GitHub Actions + OpenRouter ({model}), session {session} — non-author\n"
@@ -227,7 +263,7 @@ def assemble(review: str, handle: str, model: str, session: str, head: str,
     thinking = f" Reasoning effort: {effort}." if effort else ""
     if stacked:
         scope += ", diffed against the PR's own base branch (stacked PR)"
-    footer = (f"\n\n---\n_Automated DeepSeek pass through OpenRouter.{thinking} Model input: {scope}. "
+    footer = (f"\n\n---\n_Automated {name} pass through OpenRouter.{thinking} Model input: {scope}. "
               f"The model could not run code. [Workflow run]({run_url})._\n")
     body = header + clean_review(review) + footer
     if len(body) > GITHUB_BODY_LIMIT:
@@ -235,33 +271,36 @@ def assemble(review: str, handle: str, model: str, session: str, head: str,
     return body
 
 
-def reasoning_param(effort: str) -> dict:
+def reasoning_param(effort: str, family: str = "deepseek") -> dict:
+    efforts = profile(family).efforts
     effort = (effort or "high").strip()
-    if effort not in EFFORTS:
-        die(f"Effort must be one of {', '.join(EFFORTS)}, got {effort!r}.")
+    if effort not in efforts:
+        die(f"Effort must be one of {', '.join(efforts)}, got {effort!r}.")
     return {"enabled": False} if effort == "off" else {"effort": effort}
 
 
-def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url: str) -> None:
+def review(family: str, out_dir: str, requested_model: str, effort: str, handle: str, run_url: str) -> None:
+    prof = profile(family)
     out = Path(out_dir)
     meta = json.loads((out / "meta.json").read_text())
     if not os.environ.get("OPENROUTER_API_KEY"):
         die("OPENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions.")
-    model = resolve_model(requested_model)
-    print(f"Model {model}, reasoning {reasoning_param(effort)}")
+    model = resolve_model(requested_model, family)
+    reasoning = reasoning_param(effort, family)
+    print(f"Model {model}, reasoning {reasoning}")
     resp = api("POST", "/chat/completions", {
         "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": (out / "input.md").read_text(encoding="utf-8")}],
         "max_tokens": MAX_OUTPUT_TOKENS,
         "temperature": 0.2,
-        "reasoning": reasoning_param(effort),
+        "reasoning": reasoning,
     }, timeout=REQUEST_TIMEOUT)
     if resp.get("error"):
         die(f"OpenRouter error: {resp['error']}")
     served = resp.get("model") or model
-    if not only_deepseek(served):
-        die(f"OpenRouter served {served!r}, which is not only a DeepSeek model.")
+    if not only_family(served, family):
+        die(f"OpenRouter served {served!r}, which is not only a {prof.name} model.")
     session = resp.get("id") or ""
     if len(session) < 8:
         die("OpenRouter returned no generation id to record as the session.")
@@ -274,10 +313,10 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
     (out / "raw.md").write_text(content or "(no answer text: the output budget went to reasoning)", encoding="utf-8")
     if choice.get("finish_reason") == "length":
         die(f"The model used all {MAX_OUTPUT_TOKENS} output tokens before finishing "
-            f"(reasoning {reasoning_tokens}). Try effort low, or raise DEEPSEEK_MAX_OUTPUT_TOKENS.")
+            f"(reasoning {reasoning_tokens}). Try effort low, or raise REVIEW_MAX_OUTPUT_TOKENS.")
     try:
         body = assemble(content, handle, served, session, meta["head"], run_url, meta["mode"], effort,
-                        meta.get("stacked", False))
+                        meta.get("stacked", False), family)
     except ValueError as exc:
         die(f"Unusable model output ({exc}); raw output is in the job summary.")
     (out / "review.md").write_text(body, encoding="utf-8")
@@ -286,13 +325,13 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or [""]
-    if cmd == "disclosures" and len(args) == 2:
-        why = check_disclosures(Path(args[0]).read_text() + "\n" + Path(args[1]).read_text())
+    if cmd == "disclosures" and len(args) == 3:
+        why = check_disclosures(Path(args[1]).read_text() + "\n" + Path(args[2]).read_text(), args[0])
         if why:
             die(why)
     elif cmd == "prepare" and len(args) in (4, 5):
         prepare(*args)
-    elif cmd == "review" and len(args) == 5:
+    elif cmd == "review" and len(args) == 6:
         review(*args)
     else:
         die(__doc__ or "usage")
