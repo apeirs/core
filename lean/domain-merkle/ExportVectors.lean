@@ -139,7 +139,7 @@ def cases : List CaseVec :=
       [ { name := "second-preimage", leaf := d0 ++ d1, index := 0,
           count := 2, proof := [n23] },
         { name := "second-preimage-true-count", leaf := d0 ++ d1, index := 0,
-          count := 4, proof := [n23] },
+          count := 4, proof := [d1, n23] },
         { name := "empty-proof-multi-leaf", leaf := root testHash l4, index := 0,
           count := 4, proof := [] } ] },
     { name := "n5", leaves := l5, rejects :=
