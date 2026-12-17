@@ -16,11 +16,13 @@ always parses under AGENTS.md §1.7 / REVIEW.md §5.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -29,8 +31,9 @@ import check_review_passes as counter  # noqa: E402
 import review_package  # noqa: E402
 
 OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1")
-# Roughly 100k-130k tokens of code: inside DeepSeek's context with room to answer.
-MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
+# V4.1 Flash has a 1M-token context; 1.2M chars is roughly 300k-400k tokens.
+# (400k refused #116's 767k-char package on Dec 16.)
+MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "1200000"))
 # Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
 # Finished reviews used 33k-58k tokens of reasoning; runaway ones never stop and
 # hit any cap (200k on 4 runs, Dec 16). Cap at 120k and retry a runaway instead.
@@ -260,7 +263,20 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
         "reasoning": reasoning_param(effort),
     }
     for attempt in range(1, ATTEMPTS + 1):
-        resp = api("POST", "/chat/completions", request, timeout=REQUEST_TIMEOUT)
+        try:
+            resp = api("POST", "/chat/completions", request, timeout=REQUEST_TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            # 4xx (bad request, key, credits, context length) will not change on retry.
+            detail = (exc.read(2000) if exc.fp else b"").decode("utf-8", "replace").replace("\n", " ")
+            exc.close()
+            if exc.code not in (408, 429) and exc.code < 500:
+                die(f"OpenRouter HTTP {exc.code} {exc.reason}: {detail}")
+            print(f"::warning::Attempt {attempt}: OpenRouter HTTP {exc.code}: {detail}", flush=True)
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, http.client.HTTPException, OSError) as exc:
+            # A dropped or cut-off reply (#240 on Dec 16: JSONDecodeError) is retried.
+            print(f"::warning::Attempt {attempt}: no usable reply from OpenRouter ({exc}).", flush=True)
+            continue
         if resp.get("error"):
             die(f"OpenRouter error: {resp['error']}")
         served = resp.get("model") or model
@@ -281,8 +297,8 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
             break
         print(f"::warning::Attempt {attempt} used all {MAX_OUTPUT_TOKENS} output tokens without finishing.", flush=True)
     else:
-        die(f"All {ATTEMPTS} attempts used every output token without finishing (runaway reasoning). "
-            "Try effort low.")
+        die(f"None of {ATTEMPTS} attempts finished: each ran out of output tokens (runaway reasoning) "
+            "or OpenRouter's reply was cut off. See the warnings above.")
     try:
         body = assemble(content, handle, served, session, meta["head"], run_url, meta["mode"], effort,
                         meta.get("stacked", False))
