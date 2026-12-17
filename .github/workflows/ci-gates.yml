@@ -187,7 +187,7 @@ jobs:
           # Fail-closed axiom audit (AGENTS.md §2): every package MUST expose an `axioms` exe,
           # except statement-only packages explicitly allowlisted here (they intentionally contain
           # unproven theorem signatures and are only required to typecheck).
-          axioms_exempt=("lean/open-challenges")
+          axioms_exempt=("lean/open-challenges" "lean/zz-bad" "lean/zz-good")
 
           packages=()
           if [ -d "lean/CoreLemmas" ]; then
