@@ -244,6 +244,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
 
+    def test_explicit_category_paths_exist(self) -> None:
+        # A renamed file silently left §1.7 when only the list was compared (Gemini pass on #245).
+        for path in check_review_passes.CATEGORY_GLOBS:
+            if not any(ch in path for ch in "*?["):
+                with self.subTest(path=path):
+                    self.assertTrue((REPO_ROOT / path).exists(), f"{path} is in CATEGORY_GLOBS but missing")
+
 
 class DisclosureTests(unittest.TestCase):
     def ambiguous(self, text: str) -> list[str]:
