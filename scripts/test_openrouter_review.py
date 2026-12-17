@@ -1,7 +1,8 @@
-"""Tests for the DeepSeek review workflow helper.
+"""Tests for the OpenRouter (DeepSeek, Muse) review workflow helper.
 
 The expected parses come from check_review_passes.py (the §1.7 counter), not from
-deepseek_review.py itself: a posted review must count as exactly one DeepSeek pass.
+openrouter_review.py itself: a posted review must count as exactly one pass of
+the family that gave it.
 """
 
 from pathlib import Path
@@ -16,15 +17,18 @@ import unittest
 from unittest import mock
 
 import check_review_passes as counter
-import deepseek_review as ds
+import openrouter_review as ds
 
 HEAD = "ab" * 20
-WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/deepseek-review.yml").read_text(encoding="utf-8")
+WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/openrouter-review.yml").read_text(encoding="utf-8")
 MODEL_OUT = """Review Focus: Regular
 Verdict: COMMENT (minor)
 
 ### Findings
 - **[MINOR] `a.py:1` — x**
+
+### Learning assessment
+- z
 
 ### Checks Verified
 - y
@@ -40,6 +44,15 @@ class AssembleTests(unittest.TestCase):
         p = counter.parse_pass(self.body(), "u", "github-actions[bot]", "t")
         self.assertEqual((p.kind, p.family, p.sha, p.verdict), ("ai", "deepseek", HEAD, "COMMENT"))
         self.assertEqual(p.problems, [])
+
+    def test_muse_counts_as_one_meta_pass_from_the_bot(self):
+        for model in ("meta/muse-ember-1.1:free", "meta/muse-ember-1.1"):
+            body = ds.assemble(MODEL_OUT, "github-actions[bot]", model, "gen-1765890000-AbCdEf", HEAD,
+                               "https://x/1", "full", "high", family="meta")
+            p = counter.parse_pass(body, "u", "github-actions[bot]", "t")
+            self.assertEqual((p.kind, p.family, p.sha, p.verdict), ("ai", "meta", HEAD, "COMMENT"))
+            self.assertEqual(p.problems, [])
+            self.assertIn("Automated Muse (Meta) pass", body)
 
     def test_stacked_preview_never_counts(self):
         # A stacked diff omits main..base, so the pass must not count if the PR is
@@ -67,14 +80,49 @@ class AssembleTests(unittest.TestCase):
             self.body("Looks fine to me.")
         with self.assertRaises(ValueError):
             self.body("Verdict: APPROVE (non-blocking)\n")
+        # REVIEW.md §4E: every review carries a learning assessment.
+        with self.assertRaises(ValueError):
+            self.body(MODEL_OUT.replace("### Learning assessment\n- z\n", ""))
+
+    def test_a_second_verdict_line_is_rejected(self):
+        # The counter takes the first match, so a quoted template verdict could
+        # flip REQUEST CHANGES to APPROVE (DeepSeek pass on 97aa43c).
+        with self.assertRaises(ValueError):
+            self.body("The required shape uses:\nVerdict: APPROVE (non-blocking)\n\n" + MODEL_OUT)
+
+    def test_heading_variants_are_accepted(self):
+        for heading in ("### Learning Assessment", "###  learning assessment", "## **Learning assessment**"):
+            body = self.body(MODEL_OUT.replace("### Learning assessment", heading))
+            self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").verdict, "COMMENT")
+
+    def test_prompt_asks_for_the_learning_assessment(self):
+        self.assertIn("### Learning assessment", ds.SYSTEM_PROMPT)
+        self.assertIn("LESSONS.md", ds.SYSTEM_PROMPT)
 
 
 class ModelTests(unittest.TestCase):
     def test_only_single_family_deepseek_ids(self):
-        self.assertTrue(ds.only_deepseek("deepseek/deepseek-v3.2"))
+        self.assertTrue(ds.only_family("deepseek/deepseek-v3.2", "deepseek"))
         # A distill names a second family, so the counter would reject the pass.
-        self.assertFalse(ds.only_deepseek("deepseek/deepseek-r1-distill-qwen-32b"))
-        self.assertFalse(ds.only_deepseek("openai/gpt-5"))
+        self.assertFalse(ds.only_family("deepseek/deepseek-r1-distill-qwen-32b", "deepseek"))
+        self.assertFalse(ds.only_family("openai/gpt-5", "deepseek"))
+
+    def test_muse_ids_are_meta_only(self):
+        self.assertEqual(ds.resolve_model("", "meta"), "meta/muse-ember-1.1")
+        self.assertEqual(ds.resolve_model("meta/muse-ember-1.1", "meta"), "meta/muse-ember-1.1")
+        for bad in ("meta/llama-4-maverick", "deepseek/deepseek-v3.2", "meta/muse-ember-1.1:extended"):
+            with self.assertRaises(SystemExit):
+                ds.resolve_model(bad, "meta")
+        with self.assertRaises(SystemExit):
+            ds.resolve_model("meta/muse-ember-1.1", "deepseek")
+        with self.assertRaises(SystemExit):
+            ds.resolve_model("", "llama")
+
+    def test_auto_skips_free_listings(self):
+        models = [{"id": "meta/muse-ember-1.1", "created": 5, "context_length": 1048576},
+                  {"id": "meta/muse-ember-1.1:free", "created": 9, "context_length": 1048576},
+                  {"id": "meta/llama-4", "created": 10, "context_length": 1048576}]
+        self.assertEqual(ds.pick_auto_model(models, "meta"), "meta/muse-ember-1.1")
 
     def test_auto_picks_newest_general_model(self):
         models = [
@@ -99,9 +147,18 @@ class ReasoningTests(unittest.TestCase):
             ds.reasoning_param("medium")
         self.assertEqual(ds.reasoning_param("max"), {"effort": "max"})
 
+    def test_muse_efforts_have_no_off(self):
+        # Ember 1.1 thinks always; disabling reasoning is an API error.
+        self.assertEqual(ds.reasoning_param("medium", "meta"), {"effort": "medium"})
+        self.assertEqual(ds.reasoning_param("", "meta"), {"effort": "high"})
+        for bad in ("off", "xhigh"):
+            with self.assertRaises(SystemExit):
+                ds.reasoning_param(bad, "meta")
+
     def test_default_model_is_a_single_family_deepseek_id(self):
         self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4.1-flash-1214")
-        self.assertIn("default: deepseek/deepseek-v4.1-flash-1214", WORKFLOW)
+        self.assertIn('model="${model:-deepseek/deepseek-v4.1-flash-1214}"', WORKFLOW)
+        self.assertIn("vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1'", WORKFLOW)
         self.assertIn("default: high", WORKFLOW)
 
 
@@ -178,25 +235,26 @@ class PrepareTests(unittest.TestCase):
         base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
         ds.prepare("1", base, head, str(out))
         self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
+        self.assertIn("Base main / LESSONS.md", (out / "input.md").read_text())
 
 
 class RunawayTests(unittest.TestCase):
     """Dec 16: 4 of 9 runs reasoned until the 200k cap with no answer; others finished."""
 
-    def run_review(self, finishes):
+    def run_review(self, finishes, family="deepseek", model="deepseek/deepseek-v4.1-flash-1214"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = self.out = Path(tmp.name)
         (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
         (out / "input.md").write_text("package")
-        replies = [{"id": f"gen-1765890000-{i:06d}", "model": "deepseek/deepseek-v4.1-flash-1214",
+        replies = [{"id": f"gen-1765890000-{i:06d}", "model": model,
                     "usage": {}, "choices": [{"finish_reason": f,
                                               "message": {"content": "" if f == "length" else MODEL_OUT}}]}
                    for i, f in enumerate(finishes)]
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=replies) as api:
             self.api = api
-            ds.review(str(out), "", "high", "github-actions[bot]", "https://x/1")
+            ds.review(family, str(out), "", "high", "github-actions[bot]", "https://x/1")
         return api, (out / "review.md").read_text()
 
     def test_runaway_is_retried_and_the_finished_attempt_is_posted(self):
@@ -204,6 +262,13 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(api.call_count, 2)
         self.assertIn("gen-1765890000-000001", body.splitlines()[0])
         self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_muse_uses_the_paid_listing_and_counts_as_meta(self):
+        # The :free listing had no endpoints on Dec 16 (Gemini pass on 3203f78).
+        api, body = self.run_review(["stop"], "meta", "meta/muse-ember-1.1")
+        self.assertEqual(api.call_args.args[2]["model"], "meta/muse-ember-1.1")
+        self.assertNotIn("temperature", api.call_args.args[2])
+        self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").family, "meta")
 
     def test_a_cut_off_reply_is_retried(self):
         good = {"id": "gen-1765890000-000009", "model": "deepseek/deepseek-v4.1-flash-1214", "usage": {},
@@ -216,7 +281,7 @@ class RunawayTests(unittest.TestCase):
         cut = json.JSONDecodeError("Expecting value", "\n" * 70, 70)
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=[cut, OSError("reset"), good]) as api:
-            ds.review(str(out), "", "high", "github-actions[bot]", "https://x/1")
+            ds.review("deepseek", str(out), "", "high", "github-actions[bot]", "https://x/1")
         self.assertEqual(api.call_count, 3)
         self.assertIn("gen-1765890000-000009", (out / "review.md").read_text())
 
@@ -231,7 +296,7 @@ class RunawayTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
                 mock.patch.object(ds, "api", side_effect=[*effects, good]) as api:
             self.api = api
-            ds.review(str(out), "", "high", "github-actions[bot]", "https://x/1")
+            ds.review("deepseek", str(out), "", "high", "github-actions[bot]", "https://x/1")
 
     @staticmethod
     def http_error(code):
@@ -272,13 +337,19 @@ class DisclosureTests(unittest.TestCase):
     def test_other_families_are_fine(self):
         self.assertIsNone(ds.check_disclosures("Assisted-by: Claude Opus 5.5\nCo-Authored-By: GPT-6 <x@y>"))
 
+    def test_meta_authored_pr_is_refused_for_muse_only(self):
+        text = "Assisted-by: Muse Ember 1.1"
+        self.assertIn("Muse (Meta) models helped write", ds.check_disclosures(text, "meta"))
+        self.assertIsNone(ds.check_disclosures(text, "deepseek"))
+        self.assertIsNotNone(ds.check_disclosures("Assisted-by: Llama 4", "meta"))
+
 
 class WorkflowTests(unittest.TestCase):
     def test_never_runs_pr_code_and_model_step_has_no_github_token(self):
         self.assertNotRegex(WORKFLOW, r"(?m)^\s*pull_request_target\s*:")
         self.assertIn("ref: refs/heads/main", WORKFLOW)
         self.assertIn("persist-credentials: false", WORKFLOW)
-        model_step = WORKFLOW.split("- name: Ask DeepSeek through OpenRouter", 1)[1].split("- name:", 1)[0]
+        model_step = WORKFLOW.split("- name: Ask the model through OpenRouter", 1)[1].split("- name:", 1)[0]
         self.assertIn("OPENROUTER_API_KEY", model_step)
         self.assertNotIn("token", model_step.replace("OPENROUTER", ""))
 
@@ -287,6 +358,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("BASE_SHA: ${{ steps.resolve.outputs.base_sha }}", post)
         self.assertIn('if [[ -z "$BASE_SHA" ]]; then', post)
         self.assertIn(".base.sha", post)
+
+    def test_automatic_runs_are_muse_on_same_repo_ready_prs_only(self):
+        trigger = WORKFLOW.split("\n  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("branches: [main]", trigger)
+        self.assertIn("types: [opened, reopened, ready_for_review]", trigger)
+        self.assertNotIn("synchronize", trigger)
+        self.assertIn("!github.event.pull_request.draft", WORKFLOW)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", WORKFLOW)
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n            family=meta', WORKFLOW)
+        # The automatic run executes the PR branch's copy of this file, so it must stay
+        # same-repository only, and the header must say so (DeepSeek pass on 08703f4).
+        self.assertIn("uses the file as it is on the PR branch", WORKFLOW)
+
+    def test_automatic_run_skips_when_the_pr_changes_the_reviewer(self):
+        # The PR branch's workflow runs main's script; a PR changing either can skew
+        # (DeepSeek pass on 90d8f58). Every later step must honour the skip.
+        skew = WORKFLOW.split("- name: Skip an automatic run whose PR changes the review workflow or script", 1)[1]
+        self.assertIn("if: github.event_name == 'pull_request'", skew.split("- name:", 1)[0])
+        self.assertIn(".github/workflows/openrouter-review.yml scripts/openrouter_review.py", skew)
+        for step in skew.split("      - name: ")[1:]:
+            self.assertIn("steps.skew.outputs.skip != 'true'", step.split("\n        run:", 1)[0], step[:60])
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)
